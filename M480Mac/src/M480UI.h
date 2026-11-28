@@ -1043,6 +1043,66 @@ LOCALFUNC blnr M480_PadIsMouse(void)
 	return m480_hoverSeen && (GetTickCount() - m480_lastHover < 1500);
 }
 
+/*
+	When the pad moves the pointer with arrow keys, the M480 still keeps
+	its own (unhideable) system cursor somewhere else, and pressing the
+	pad center sends a tap at THAT spot, maybe plus a Return key.
+	So right after pad use, a tap or Return is taken as one click at the
+	Mac pointer, and whichever of the two comes second is dropped.
+*/
+#define M480_PadWindow 2500
+#define M480_PadPairWindow 500
+LOCALVAR DWORD m480_lastArrow = 0;
+LOCALVAR blnr m480_arrowUsed = falseblnr;
+LOCALVAR DWORD m480_padClickTime = 0;
+LOCALVAR int m480_padClickBy = 0; /* 1 = Return key, 2 = tap */
+LOCALVAR blnr m480_padKeyDown = falseblnr;
+LOCALVAR blnr m480_padTapDown = falseblnr;
+LOCALVAR blnr m480_swallowTap = falseblnr;
+LOCALVAR blnr m480_swallowRet = falseblnr;
+
+LOCALFUNC blnr M480_PadRecent(void)
+{
+	return m480_arrowUsed
+		&& (GetTickCount() - m480_lastArrow < M480_PadWindow);
+}
+
+LOCALFUNC blnr M480_PairedWith(int by)
+{
+	return (m480_padClickBy == by)
+		&& (GetTickCount() - m480_padClickTime < M480_PadPairWindow);
+}
+
+/* Return key down/up; true when it was used as the pad click */
+LOCALFUNC blnr M480_PadReturn(blnr down)
+{
+	if (down) {
+		if (M480_PairedWith(2)) {
+			m480_swallowRet = trueblnr; /* the tap already clicked */
+			return trueblnr;
+		}
+		if (M480_PadRecent()) {
+			m480_padClickBy = 1;
+			m480_padClickTime = GetTickCount();
+			m480_padKeyDown = trueblnr;
+			SetCurMouseButton(trueblnr);
+			return trueblnr;
+		}
+		return falseblnr;
+	} else {
+		if (m480_swallowRet) {
+			m480_swallowRet = falseblnr;
+			return trueblnr;
+		}
+		if (m480_padKeyDown) {
+			m480_padKeyDown = falseblnr;
+			SetCurMouseButton(falseblnr);
+			return trueblnr;
+		}
+		return falseblnr;
+	}
+}
+
 LOCALVAR DWORD m480_arrowTime = 0;
 
 /* optical pad / arrow keys move the pointer, faster when held */
@@ -1106,6 +1166,23 @@ LOCALFUNC blnr M480_ArrowMouse(WPARAM vk)
 		my = vMacScreenHeight - 1;
 	}
 	MyMousePositionSet(mx, my);
+	m480_lastArrow = now;
+	m480_arrowUsed = trueblnr;
+
+	/* drag the system cursor along, so a pad tap lands here too */
+	{
+		int sx;
+		int sy;
+
+		if (m480_zoom) {
+			sx = mx - m480_vx;
+			sy = my - m480_vy;
+		} else {
+			sx = mx / 2;
+			sy = my / 2;
+		}
+		(void) SetCursorPos(m480_xoff + sx, m480_yoff + sy);
+	}
 	return trueblnr;
 }
 
@@ -1458,14 +1535,26 @@ LOCALFUNC blnr M480_Touch(UINT msg, LPARAM lparam)
 				m480_barPress = trueblnr;
 				m480_barHot = M480_ButtonAt(x - m480_xoff, y - m480_yoff);
 				M480_DrawBar();
+			} else if (M480_PairedWith(1)) {
+				/* Return already clicked for this pad press */
+				m480_swallowTap = trueblnr;
+			} else if (M480_PadRecent()) {
+				/* pad center: click where the Mac pointer is */
+				m480_padClickBy = 2;
+				m480_padClickTime = GetTickCount();
+				m480_padTapDown = trueblnr;
+				SetCurMouseButton(trueblnr);
 			} else {
+				m480_arrowUsed = falseblnr;
 				m480_macPress = trueblnr;
 				M480_MacMouse(x, y);
 				SetCurMouseButton(trueblnr);
 			}
 			break;
 		case WM_MOUSEMOVE:
-			if (m480_macPress) {
+			if (m480_swallowTap || m480_padTapDown) {
+				/* system cursor, not the finger */
+			} else if (m480_macPress) {
 				M480_MacMouse(x, y);
 			} else if ((! m480_barPress)
 				&& (y - m480_yoff < M480_BarY))
@@ -1478,7 +1567,12 @@ LOCALFUNC blnr M480_Touch(UINT msg, LPARAM lparam)
 			break;
 		case WM_LBUTTONUP:
 			ReleaseCapture();
-			if (m480_macPress) {
+			if (m480_swallowTap) {
+				m480_swallowTap = falseblnr;
+			} else if (m480_padTapDown) {
+				m480_padTapDown = falseblnr;
+				SetCurMouseButton(falseblnr);
+			} else if (m480_macPress) {
 				m480_macPress = falseblnr;
 				M480_MacMouse(x, y);
 				SetCurMouseButton(falseblnr);

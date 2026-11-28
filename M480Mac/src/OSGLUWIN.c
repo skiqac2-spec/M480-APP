@@ -5793,6 +5793,14 @@ LRESULT CALLBACK Win32WMProc(HWND hwnd,
 				/* optical pad / arrows: pointer */
 			} else if ((VK_RETURN == wparam) && M480_PadIsMouse()) {
 				/* pad center while it acts as a mouse: the tap clicks */
+			} else if ((VK_RETURN == wparam) && ! TestBit(lparam, 30)
+				&& M480_PadReturn(trueblnr))
+			{
+				/* pad center after pad moves: one click */
+			} else if ((VK_RETURN == wparam) && (m480_padKeyDown
+				|| m480_swallowRet))
+			{
+				/* key repeat of the pad click */
 			} else if (! TestBit(lparam, 30)) { /* ignore repeats */
 				DoVKcode(wparam, lparam >> 24, trueblnr);
 			}
@@ -5810,6 +5818,9 @@ LRESULT CALLBACK Win32WMProc(HWND hwnd,
 				return TRUE;
 			}
 			if ((VK_RETURN == wparam) && M480_PadIsMouse()) {
+				return TRUE;
+			}
+			if ((VK_RETURN == wparam) && M480_PadReturn(falseblnr)) {
 				return TRUE;
 			}
 			DoVKcode(wparam, lparam >> 24, falseblnr);
