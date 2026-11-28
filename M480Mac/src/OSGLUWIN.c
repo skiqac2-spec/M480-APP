@@ -5785,7 +5785,14 @@ LRESULT CALLBACK Win32WMProc(HWND hwnd,
 				return TRUE;
 			}
 			wparam = M480_RealVK(wparam);
-			if (! TestBit(lparam, 30)) { /* ignore repeats */
+			if (M480_ArrowMouse(wparam)) {
+				/* optical pad / arrows: pointer */
+			} else if ((VK_RETURN == wparam) && (0 != (lparam & 0x01000000))) {
+				/* center key of the pad: mouse button */
+				if (! TestBit(lparam, 30)) {
+					SetCurMouseButton(trueblnr);
+				}
+			} else if (! TestBit(lparam, 30)) { /* ignore repeats */
 				DoVKcode(wparam, lparam >> 24, trueblnr);
 			}
 			SystemIdleTimerReset();
@@ -5796,9 +5803,18 @@ LRESULT CALLBACK Win32WMProc(HWND hwnd,
 				return TRUE;
 			}
 			wparam = M480_RealVK(wparam);
+			if ((VK_LEFT == wparam) || (VK_RIGHT == wparam)
+				|| (VK_UP == wparam) || (VK_DOWN == wparam))
+			{
+				return TRUE;
+			}
+			if ((VK_RETURN == wparam) && (0 != (lparam & 0x01000000))) {
+				SetCurMouseButton(falseblnr);
+				return TRUE;
+			}
 			DoVKcode(wparam, lparam >> 24, falseblnr);
 			if (m480_modOn[m480_kCommand] || m480_modOn[m480_kOption]
-				|| m480_modOn[m480_kShift] || m480_modOn[m480_kControl])
+				|| m480_modOn[m480_kShift])
 			{
 				/* one shot: command + key, then release */
 				M480_ReleaseMods();

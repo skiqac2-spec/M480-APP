@@ -88,7 +88,7 @@ enum {
 	m480_kCommand,
 	m480_kOption,
 	m480_kShift,
-	m480_kControl,
+	m480_kZoom,
 	m480_kSpeed,
 	m480_kQuit,
 	m480_kNumButtons
@@ -502,6 +502,122 @@ LOCALPROC M480_DrawNoRom(void)
 	M480_Blit(0, 0, M480_W, M480_MacH);
 }
 
+/* --- zoom: 1:1 view of a 320x240 part of the Mac screen --- */
+
+LOCALVAR blnr m480_zoom = falseblnr;
+LOCALVAR int m480_vx = 0;
+LOCALVAR int m480_vy = 0;
+#define M480_PanMarginH 56
+#define M480_PanMarginV 44
+
+/* keeps the Mac pointer inside the zoomed view, true if it moved */
+LOCALFUNC blnr M480_FollowPointer(void)
+{
+	int mx = CurMouseH;
+	int my = CurMouseV;
+	int vx = m480_vx;
+	int vy = m480_vy;
+
+	if (mx < vx + M480_PanMarginH) {
+		vx = mx - M480_PanMarginH;
+	} else if (mx > vx + M480_MacW - M480_PanMarginH) {
+		vx = mx - M480_MacW + M480_PanMarginH;
+	}
+	if (my < vy + M480_PanMarginV) {
+		vy = my - M480_PanMarginV;
+	} else if (my > vy + M480_MacH - M480_PanMarginV) {
+		vy = my - M480_MacH + M480_PanMarginV;
+	}
+	if (vx < 0) {
+		vx = 0;
+	} else if (vx > vMacScreenWidth - M480_MacW) {
+		vx = vMacScreenWidth - M480_MacW;
+	}
+	if (vy < 0) {
+		vy = 0;
+	} else if (vy > vMacScreenHeight - M480_MacH) {
+		vy = vMacScreenHeight - M480_MacH;
+	}
+	if ((vx != m480_vx) || (vy != m480_vy)) {
+		m480_vx = vx;
+		m480_vy = vy;
+		return trueblnr;
+	}
+	return falseblnr;
+}
+
+LOCALPROC M480_DrawMac(si4b top, si4b left, si4b bottom, si4b right);
+LOCALPROC M480_DrawBar(void);
+LOCALPROC M480_UpdatePalette(void);
+
+LOCALPROC M480_SetZoom(blnr on)
+{
+	m480_zoom = on;
+	if (on) {
+		/* start centered on the pointer */
+		m480_vx = (int)CurMouseH - M480_MacW / 2;
+		m480_vy = (int)CurMouseV - M480_MacH / 2;
+		(void) M480_FollowPointer();
+	}
+	M480_DrawMac(0, 0, vMacScreenHeight, vMacScreenWidth);
+}
+
+/* 1:1 copy of the visible part */
+LOCALPROC M480_DrawZoom(ui3b *cdb, int top, int left, int bottom, int right)
+{
+	int x;
+	int y;
+
+	if (M480_FollowPointer()) {
+		top = 0;
+		left = 0;
+		bottom = vMacScreenHeight;
+		right = vMacScreenWidth;
+	}
+	if (top < m480_vy) {
+		top = m480_vy;
+	}
+	if (bottom > m480_vy + M480_MacH) {
+		bottom = m480_vy + M480_MacH;
+	}
+	if (left < m480_vx) {
+		left = m480_vx;
+	}
+	if (right > m480_vx + M480_MacW) {
+		right = m480_vx + M480_MacW;
+	}
+	if ((top >= bottom) || (left >= right)) {
+		return;
+	}
+
+#if 0 != vMacScreenDepth
+	if (UseColorMode) {
+		M480_UpdatePalette();
+		for (y = top; y < bottom; ++y) {
+			ui3b *src = cdb + (ui5r)vMacScreenByteWidth * y + left;
+			ui4b *d = m480_fb + (y - m480_vy) * M480_W + (left - m480_vx);
+
+			for (x = right - left; --x >= 0; ) {
+				*d++ = m480_p565[*src++];
+			}
+		}
+	} else
+#endif
+	{
+		for (y = top; y < bottom; ++y) {
+			ui3b *src = cdb + (ui5r)vMacScreenMonoByteWidth * y;
+			ui4b *d = m480_fb + (y - m480_vy) * M480_W + (left - m480_vx);
+
+			for (x = left; x < right; ++x) {
+				*d++ = ((src[x >> 3] >> (7 - (x & 7))) & 1)
+					? 0x0000 : 0xFFFF;
+			}
+		}
+	}
+
+	M480_Blit(left - m480_vx, top - m480_vy, right - left, bottom - top);
+}
+
 /* --- Mac screen, half size --- */
 
 LOCALPROC M480_UpdatePalette(void)
@@ -581,6 +697,11 @@ LOCALPROC M480_DrawMac(si4b top, si4b left, si4b bottom, si4b right)
 
 	cdb = GetCurDrawBuff();
 
+	if (m480_zoom) {
+		M480_DrawZoom(cdb, top, left, bottom, right);
+		return;
+	}
+
 #if 0 != vMacScreenDepth
 	if (UseColorMode) {
 		M480_UpdatePalette();
@@ -658,7 +779,7 @@ LOCALVAR const TCHAR *m480_labels[m480_kNumButtons] = {
 	TEXT("커맨드"),
 	TEXT("옵션"),
 	TEXT("시프트"),
-	TEXT("컨트롤"),
+	TEXT("화면"),
 	TEXT("속도"),
 	TEXT("종료")
 };
@@ -729,8 +850,10 @@ LOCALPROC M480_DrawBar(void)
 		M480_FillRect(&r2, bg);
 
 		sub[0] = 0;
-		if ((m480_kCommand <= i) && (i <= m480_kControl)) {
+		if ((m480_kCommand <= i) && (i <= m480_kShift)) {
 			_tcscpy(sub, m480_modOn[i] ? TEXT("켜짐") : TEXT(""));
+		} else if (m480_kZoom == i) {
+			_tcscpy(sub, m480_zoom ? TEXT("확대 1:1") : TEXT("전체 1/2"));
 		} else if (m480_kSpeed == i) {
 			switch (SpeedValue) {
 				case 0:
@@ -793,7 +916,7 @@ LOCALPROC M480_ReleaseMods(void)
 {
 	int i;
 
-	for (i = m480_kCommand; i <= m480_kControl; ++i) {
+	for (i = m480_kCommand; i <= m480_kShift; ++i) {
 		if (m480_modOn[i]) {
 			M480_SetMod(i, falseblnr);
 		}
@@ -828,8 +951,10 @@ LOCALPROC M480_BarAction(int i)
 		case m480_kCommand:
 		case m480_kOption:
 		case m480_kShift:
-		case m480_kControl:
 			M480_SetMod(i, ! m480_modOn[i]);
+			break;
+		case m480_kZoom:
+			M480_SetZoom(! m480_zoom);
 			break;
 		case m480_kSpeed:
 			switch (SpeedValue) {
@@ -857,8 +982,16 @@ LOCALPROC M480_BarAction(int i)
 
 LOCALPROC M480_MacMouse(int x, int y)
 {
-	int mx = (x - m480_xoff) * 2;
-	int my = (y - m480_yoff) * 2;
+	int mx;
+	int my;
+
+	if (m480_zoom) {
+		mx = (x - m480_xoff) + m480_vx;
+		my = (y - m480_yoff) + m480_vy;
+	} else {
+		mx = (x - m480_xoff) * 2;
+		my = (y - m480_yoff) * 2;
+	}
 
 	if (mx < 0) {
 		mx = 0;
@@ -871,6 +1004,61 @@ LOCALPROC M480_MacMouse(int x, int y)
 		my = vMacScreenHeight - 1;
 	}
 	MyMousePositionSet(mx, my);
+}
+
+LOCALVAR int m480_arrowRun = 0;
+LOCALVAR DWORD m480_arrowTime = 0;
+
+/* optical pad / arrow keys move the pointer, faster when held */
+LOCALFUNC blnr M480_ArrowMouse(WPARAM vk)
+{
+	int dx = 0;
+	int dy = 0;
+	int step;
+	int mx;
+	int my;
+	DWORD now = GetTickCount();
+
+	switch (vk) {
+		case VK_LEFT:
+			dx = -1;
+			break;
+		case VK_RIGHT:
+			dx = 1;
+			break;
+		case VK_UP:
+			dy = -1;
+			break;
+		case VK_DOWN:
+			dy = 1;
+			break;
+		default:
+			return falseblnr;
+	}
+	if (now - m480_arrowTime > 250) {
+		m480_arrowRun = 0;
+	}
+	m480_arrowTime = now;
+	if (m480_arrowRun < 40) {
+		++m480_arrowRun;
+	}
+	step = m480_zoom ? 2 : 4;
+	step += m480_arrowRun / 4 * (m480_zoom ? 1 : 2);
+
+	mx = (int)CurMouseH + dx * step;
+	my = (int)CurMouseV + dy * step;
+	if (mx < 0) {
+		mx = 0;
+	} else if (mx >= vMacScreenWidth) {
+		mx = vMacScreenWidth - 1;
+	}
+	if (my < 0) {
+		my = 0;
+	} else if (my >= vMacScreenHeight) {
+		my = vMacScreenHeight - 1;
+	}
+	MyMousePositionSet(mx, my);
+	return trueblnr;
 }
 
 /* --- disk image chooser --- */
@@ -1230,6 +1418,11 @@ LOCALFUNC blnr M480_Touch(UINT msg, LPARAM lparam)
 			break;
 		case WM_MOUSEMOVE:
 			if (m480_macPress) {
+				M480_MacMouse(x, y);
+			} else if ((! m480_barPress)
+				&& (y - m480_yoff < M480_BarY))
+			{
+				/* moving without a press (optical pad cursor) */
 				M480_MacMouse(x, y);
 			}
 			break;
