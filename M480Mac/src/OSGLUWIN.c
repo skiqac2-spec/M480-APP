@@ -5788,6 +5788,9 @@ LRESULT CALLBACK Win32WMProc(HWND hwnd,
 				M480_ListKey(wparam);
 				return TRUE;
 			}
+			M480_DiagAdd(TEXT("KEY DOWN vk=%d ext=%d rep=%d"),
+				(int)wparam, (int)((lparam >> 24) & 1),
+				(int)((lparam >> 30) & 1));
 			wparam = M480_RealVK(wparam);
 			if (M480_ArrowMouse(wparam)) {
 				/* optical pad / arrows: pointer */
@@ -5811,6 +5814,8 @@ LRESULT CALLBACK Win32WMProc(HWND hwnd,
 			if (m480_listMode) {
 				return TRUE;
 			}
+			M480_DiagAdd(TEXT("KEY UP vk=%d ext=%d"),
+				(int)wparam, (int)((lparam >> 24) & 1), 0);
 			wparam = M480_RealVK(wparam);
 			if ((VK_LEFT == wparam) || (VK_RIGHT == wparam)
 				|| (VK_UP == wparam) || (VK_DOWN == wparam))
@@ -6139,6 +6144,9 @@ GLOBALOSGLUPROC WaitForNextTick(void)
 {
 label_retry:
 	CheckForSystemEvents();
+#if M480UI
+	M480_Tick();
+#endif
 	CheckForSavedTasks();
 
 	if (ForceMacOff) {

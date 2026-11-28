@@ -86,6 +86,9 @@ LOCALVAR ui5b m480_cnt4[256];
 
 LOCALVAR blnr m480_zoom = falseblnr;
 
+LOCALVAR POINT m480_lastCur = {-10000, -10000};
+LOCALVAR POINT m480_ourCur = {-10000, -10000};
+
 /* touch state */
 LOCALVAR blnr m480_macPress = falseblnr;
 LOCALVAR blnr m480_barPress = falseblnr;
@@ -1181,9 +1184,100 @@ LOCALFUNC blnr M480_ArrowMouse(WPARAM vk)
 			sx = mx / 2;
 			sy = my / 2;
 		}
-		(void) SetCursorPos(m480_xoff + sx, m480_yoff + sy);
+		m480_ourCur.x = m480_xoff + sx;
+		m480_ourCur.y = m480_yoff + sy;
+		(void) SetCursorPos(m480_ourCur.x, m480_ourCur.y);
 	}
 	return trueblnr;
+}
+
+/* --- input check screen (long press on [화면]) --- */
+
+#define M480_DiagLines 9
+LOCALVAR blnr m480_diag = falseblnr;
+LOCALVAR TCHAR m480_diagText[M480_DiagLines][40];
+LOCALVAR int m480_diagN = 0;
+LOCALVAR blnr m480_diagDirty = falseblnr;
+LOCALVAR DWORD m480_barDownTime = 0;
+
+LOCALPROC M480_DiagAdd(LPCTSTR fmt, int a, int b, int c)
+{
+	int i;
+
+	if (! m480_diag) {
+		return;
+	}
+	if (m480_diagN == M480_DiagLines) {
+		for (i = 1; i < M480_DiagLines; ++i) {
+			_tcscpy(m480_diagText[i - 1], m480_diagText[i]);
+		}
+		--m480_diagN;
+	}
+	wsprintf(m480_diagText[m480_diagN], fmt, a, b, c);
+	++m480_diagN;
+	m480_diagDirty = trueblnr;
+}
+
+LOCALPROC M480_DiagDraw(void)
+{
+	RECT rc;
+	int i;
+	int top = M480_MacH - 4 - M480_DiagLines * 15;
+
+	if ((! m480_diag) || m480_listMode || (NULL == m480_memdc)) {
+		return;
+	}
+	rc.left = 0;
+	rc.right = M480_W;
+	rc.top = top - 4;
+	rc.bottom = M480_MacH;
+	M480_FillRect(&rc, RGB(0, 0, 0));
+	for (i = 0; i < m480_diagN; ++i) {
+		rc.left = 4;
+		rc.top = top + i * 15;
+		rc.bottom = rc.top + 15;
+		M480_Text(m480_diagText[i], &rc, RGB(120, 255, 120), m480_fontS,
+			DT_LEFT | DT_TOP | DT_SINGLELINE);
+	}
+	M480_Blit(0, top - 4, M480_W, M480_MacH - (top - 4));
+	m480_diagDirty = falseblnr;
+}
+
+/*
+	The optical pad's own cursor (drawn by the M480, can not be hidden)
+	is followed: every tick its position is read and the Mac pointer is
+	put right under it, so the two look like one pointer and a press
+	lands where both are.
+*/
+
+LOCALPROC M480_Tick(void)
+{
+	POINT pt;
+
+	if (m480_listMode || (NULL == m480_memdc)) {
+		return;
+	}
+	if (GetCursorPos(&pt)
+		&& ((pt.x != m480_lastCur.x) || (pt.y != m480_lastCur.y)))
+	{
+		blnr first = (-10000 == m480_lastCur.x);
+
+		m480_lastCur = pt;
+		if ((! first)
+			&& ((pt.x != m480_ourCur.x) || (pt.y != m480_ourCur.y))
+			&& (! m480_macPress) && (! m480_barPress)
+			&& (pt.y - m480_yoff < M480_BarY)
+			&& (pt.x >= 0) && (pt.y >= 0))
+		{
+			M480_DiagAdd(TEXT("CUR %d,%d"), pt.x, pt.y, 0);
+			m480_hoverSeen = trueblnr;
+			m480_lastHover = GetTickCount();
+			M480_MacMouse(pt.x, pt.y);
+		}
+	}
+	if (m480_diagDirty) {
+		M480_DiagDraw();
+	}
 }
 
 /* --- disk image chooser --- */
@@ -1528,9 +1622,15 @@ LOCALFUNC blnr M480_Touch(UINT msg, LPARAM lparam)
 		return trueblnr;
 	}
 
+	if (WM_MOUSEMOVE != msg) {
+		M480_DiagAdd((WM_LBUTTONDOWN == msg) ? TEXT("TAP DOWN %d,%d")
+			: TEXT("TAP UP %d,%d"), x, y, 0);
+	}
+
 	switch (msg) {
 		case WM_LBUTTONDOWN:
 			SetCapture(MainWnd);
+			m480_barDownTime = GetTickCount();
 			if (y - m480_yoff >= M480_BarY) {
 				m480_barPress = trueblnr;
 				m480_barHot = M480_ButtonAt(x - m480_xoff, y - m480_yoff);
@@ -1560,6 +1660,7 @@ LOCALFUNC blnr M480_Touch(UINT msg, LPARAM lparam)
 				&& (y - m480_yoff < M480_BarY))
 			{
 				/* moving without a press (optical pad cursor) */
+				M480_DiagAdd(TEXT("MOVE %d,%d"), x, y, 0);
 				m480_hoverSeen = trueblnr;
 				m480_lastHover = GetTickCount();
 				M480_MacMouse(x, y);
@@ -1584,7 +1685,23 @@ LOCALFUNC blnr M480_Touch(UINT msg, LPARAM lparam)
 				if ((hot >= 0)
 					&& (hot == M480_ButtonAt(x - m480_xoff, y - m480_yoff)))
 				{
-					M480_BarAction(hot);
+					if ((m480_kZoom == hot)
+						&& (GetTickCount() - m480_barDownTime > 1200))
+					{
+						/* long press: input check screen on/off */
+						m480_diag = ! m480_diag;
+						m480_diagN = 0;
+						if (m480_diag) {
+							M480_DiagAdd(TEXT("입력 확인 켜짐 (화면 길게=끄기)"),
+								0, 0, 0);
+							M480_DiagDraw();
+						} else {
+							M480_DrawMac(0, 0,
+								vMacScreenHeight, vMacScreenWidth);
+						}
+					} else {
+						M480_BarAction(hot);
+					}
 				}
 				M480_DrawBar();
 			}
