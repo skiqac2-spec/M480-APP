@@ -112,36 +112,85 @@ LOCALVAR int m480_listHot = -1;
 LOCALVAR blnr m480_listMode = falseblnr;
 LOCALVAR int m480_listResult = -1;
 
-/* data folders: app folder, then <card>\M480Mac */
-#define M480_MaxCards 4
+/*
+	data folders: app folder, then every existing "M480Mac" folder
+	at the top of a storage (\Storage Card\M480Mac, \SD Card\M480Mac,
+	\My Documents\M480Mac, \M480Mac ...), then the folder where
+	a Mac II ROM was found by searching.
+*/
+#define M480_MaxCards 10
 LOCALVAR TCHAR m480_cards[M480_MaxCards][_MAX_PATH];
 LOCALVAR int m480_nCards = 0;
 LOCALVAR blnr m480_cardsFound = falseblnr;
+LOCALVAR TCHAR m480_romPath[_MAX_PATH];
+
+LOCALFUNC blnr M480_IsDir(LPCTSTR p)
+{
+	DWORD a = GetFileAttributes(p);
+
+	return (a != 0xFFFFFFFF) && (0 != (a & FILE_ATTRIBUTE_DIRECTORY));
+}
+
+LOCALPROC M480_AddDir(LPCTSTR p)
+{
+	int i;
+
+	if (m480_nCards >= M480_MaxCards) {
+		return;
+	}
+	for (i = 0; i < m480_nCards; ++i) {
+		if (0 == _tcsicmp(m480_cards[i], p)) {
+			return;
+		}
+	}
+	if (M480_IsDir(p)) {
+		_tcscpy(m480_cards[m480_nCards++], p);
+	}
+}
 
 LOCALPROC M480_FindCards(void)
 {
 	WIN32_FIND_DATA fd;
-	HANDLE h = FindFirstFile(TEXT("\\*"), &fd);
+	HANDLE h;
+	TCHAR p[_MAX_PATH];
 
 	m480_nCards = 0;
 	m480_cardsFound = trueblnr;
+
+	/* storage cards first (temporary attribute), then the rest */
+	h = FindFirstFile(TEXT("\\*"), &fd);
 	if (h != INVALID_HANDLE_VALUE) {
 		do {
 			if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
 				&& (fd.dwFileAttributes & FILE_ATTRIBUTE_TEMPORARY)
-				&& (m480_nCards < M480_MaxCards))
+				&& (_tcslen(fd.cFileName) < 200))
 			{
-				_tcscpy(m480_cards[m480_nCards], TEXT("\\"));
-				_tcscat(m480_cards[m480_nCards], fd.cFileName);
-				_tcscat(m480_cards[m480_nCards], TEXT("\\M480Mac"));
-				++m480_nCards;
+				_tcscpy(p, TEXT("\\"));
+				_tcscat(p, fd.cFileName);
+				_tcscat(p, TEXT("\\M480Mac"));
+				M480_AddDir(p);
 			}
 		} while (FindNextFile(h, &fd));
 		FindClose(h);
 	}
+	h = FindFirstFile(TEXT("\\*"), &fd);
+	if (h != INVALID_HANDLE_VALUE) {
+		do {
+			if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+				&& (_tcslen(fd.cFileName) < 200))
+			{
+				_tcscpy(p, TEXT("\\"));
+				_tcscat(p, fd.cFileName);
+				_tcscat(p, TEXT("\\M480Mac"));
+				M480_AddDir(p);
+			}
+		} while (FindNextFile(h, &fd));
+		FindClose(h);
+	}
+	M480_AddDir(TEXT("\\M480Mac"));
 }
 
-/* i = 0: app folder, 1..: card folders. false when no more */
+/* i = 0: app folder, 1..: other folders. false when no more */
 LOCALFUNC blnr M480_DataDir(int i, LPTSTR path)
 {
 	if (0 == i) {
@@ -155,6 +204,110 @@ LOCALFUNC blnr M480_DataDir(int i, LPTSTR path)
 		return trueblnr;
 	}
 	return falseblnr;
+}
+
+/* a 256KB file named *.rom (MacII.ROM, MacII.rom, Mac II.ROM ...) */
+LOCALFUNC blnr M480_LooksLikeRom(WIN32_FIND_DATA *fd)
+{
+	LPCTSTR dot = _tcsrchr(fd->cFileName, (TCHAR)('.'));
+
+	return (0 == (fd->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+		&& (NULL != dot) && (0 == _tcsicmp(dot, TEXT(".rom")))
+		&& (0 == fd->nFileSizeHigh) && (262144 == fd->nFileSizeLow);
+}
+
+/* looks for the ROM in dir and its sub folders (depth levels) */
+LOCALFUNC blnr M480_FindRomIn(LPCTSTR dir, int depth, LPTSTR out)
+{
+	TCHAR pat[_MAX_PATH];
+	WIN32_FIND_DATA fd;
+	HANDLE h;
+	blnr found = falseblnr;
+
+	if (_tcslen(dir) + 3 >= _MAX_PATH) {
+		return falseblnr;
+	}
+	_tcscpy(pat, dir);
+	_tcscat(pat, TEXT("\\*"));
+
+	/* files first */
+	h = FindFirstFile(pat, &fd);
+	if (h == INVALID_HANDLE_VALUE) {
+		return falseblnr;
+	}
+	do {
+		if (M480_LooksLikeRom(&fd)
+			&& (_tcslen(dir) + 2 + _tcslen(fd.cFileName) < _MAX_PATH))
+		{
+			_tcscpy(out, dir);
+			_tcscat(out, TEXT("\\"));
+			_tcscat(out, fd.cFileName);
+			found = trueblnr;
+		}
+	} while ((! found) && FindNextFile(h, &fd));
+	FindClose(h);
+
+	if (found || (depth <= 0)) {
+		return found;
+	}
+
+	h = FindFirstFile(pat, &fd);
+	if (h == INVALID_HANDLE_VALUE) {
+		return falseblnr;
+	}
+	do {
+		if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+			&& (0 != _tcscmp(fd.cFileName, TEXT(".")))
+			&& (0 != _tcscmp(fd.cFileName, TEXT("..")))
+			&& (0 != _tcsicmp(fd.cFileName, TEXT("Windows")))
+			&& (_tcslen(dir) + 2 + _tcslen(fd.cFileName) < _MAX_PATH))
+		{
+			TCHAR sub[_MAX_PATH];
+
+			_tcscpy(sub, dir);
+			_tcscat(sub, TEXT("\\"));
+			_tcscat(sub, fd.cFileName);
+			found = M480_FindRomIn(sub, depth - 1, out);
+		}
+	} while ((! found) && FindNextFile(h, &fd));
+	FindClose(h);
+
+	return found;
+}
+
+/*
+	finds the Mac II ROM anywhere reasonable; the folder it is in
+	becomes a data folder too (so disk1.dsk next to it is found)
+*/
+LOCALFUNC blnr M480_FindRom(LPTSTR out)
+{
+	TCHAR dir[_MAX_PATH];
+	int i;
+
+	for (i = 0; M480_DataDir(i, dir); ++i) {
+		if (M480_FindRomIn(dir, 1, out)) {
+			goto l_found;
+		}
+	}
+	if (M480_FindRomIn(TEXT(""), 3, out)) {
+		goto l_found;
+	}
+	return falseblnr;
+
+l_found:
+	_tcscpy(m480_romPath, out);
+	_tcscpy(dir, out);
+	{
+		LPTSTR sl = _tcsrchr(dir, (TCHAR)('\\'));
+
+		if (NULL != sl) {
+			*sl = 0;
+			if (dir[0]) {
+				M480_AddDir(dir);
+			}
+		}
+	}
+	return trueblnr;
 }
 
 LOCALFUNC HFONT M480_MakeFont(int h, blnr bold)
@@ -312,20 +465,40 @@ LOCALPROC M480_Text(LPCTSTR s, RECT *rc, COLORREF c, HFONT f, UINT fmt)
 LOCALPROC M480_DrawNoRom(void)
 {
 	RECT rc;
+	TCHAR s[700];
+	TCHAR d[_MAX_PATH];
+	int i;
 
 	rc.left = 0;
 	rc.top = 0;
 	rc.right = M480_W;
 	rc.bottom = M480_MacH;
 	M480_FillRect(&rc, RGB(30, 34, 46));
-	rc.left = 12;
-	rc.right = M480_W - 12;
-	rc.top = 30;
-	M480_Text(TEXT("M480Mac (Mac II, 256색)\n\n")
-		TEXT("ROM 파일(MacII.ROM)이 없습니다.\n\n")
-		TEXT("저장 카드\\M480Mac 폴더나\n설치 폴더에 넣고 다시 켜거나,\n")
-		TEXT("아래 [디스크] 버튼으로 고르세요."),
-		&rc, RGB(240, 240, 240), m480_font, DT_CENTER | DT_WORDBREAK);
+
+	rc.left = 8;
+	rc.right = M480_W - 8;
+	rc.top = 8;
+	M480_Text(TEXT("ROM 파일(MacII.ROM)을 못 찾았습니다"),
+		&rc, RGB(255, 220, 120), m480_font,
+		DT_CENTER | DT_WORDBREAK);
+
+	_tcscpy(s, TEXT("256KB 크기의 .ROM 파일을 아래 폴더 중 한 곳에")
+		TEXT(" 넣고 다시 켜거나, [디스크] 버튼으로 고르세요.\n\n")
+		TEXT("찾아본 폴더:\n"));
+	for (i = 0; M480_DataDir(i, d) && (i < 7); ++i) {
+		if (_tcslen(s) + _tcslen(d) + 4 < 690) {
+			_tcscat(s, TEXT(" "));
+			_tcscat(s, d);
+			_tcscat(s, TEXT("\n"));
+		}
+	}
+	if (i <= 1) {
+		_tcscat(s, TEXT(" (M480Mac 폴더가 하나도 없음)\n"));
+	}
+	rc.top = 34;
+	rc.bottom = M480_MacH - 4;
+	M480_Text(s, &rc, RGB(230, 230, 230), m480_fontS,
+		DT_LEFT | DT_WORDBREAK);
 	M480_Blit(0, 0, M480_W, M480_MacH);
 }
 

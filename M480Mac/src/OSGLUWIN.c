@@ -4915,6 +4915,13 @@ LOCALFUNC blnr LoadInitialImageFromName(char *ImageName)
 
 #if M480UI
 	int i;
+	static blnr romSearched = falseblnr;
+
+	if (! romSearched) {
+		/* the folder holding the ROM is searched for disks too */
+		romSearched = trueblnr;
+		(void) M480_FindRom(ImageFile);
+	}
 
 	for (i = 0; M480_DataDir(i, ImageFile); ++i) {
 		if (ResolveNamedChildFile(ImageFile, ImageName))
@@ -5282,14 +5289,7 @@ LOCALFUNC blnr LoadMacRom(void)
 
 #if M480UI
 	if (! IsOk) {
-		int i;
-
-		for (i = 1; M480_DataDir(i, ROMFile); ++i) {
-			if (ResolveNamedChildFile(ROMFile, RomFileName)) {
-				IsOk = trueblnr;
-				break;
-			}
-		}
+		IsOk = M480_FindRom(ROMFile);
 	}
 #endif
 
