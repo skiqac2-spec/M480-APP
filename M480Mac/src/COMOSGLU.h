@@ -293,6 +293,21 @@ LOCALFUNC blnr FindFirstChangeInLVecs(uibb *ptr1, uibb *ptr2,
 	uibb *p2 = ptr2;
 	uimr i;
 
+#if M480UI
+	/* 8 blocks at a time, most of the screen is unchanged */
+	for (i = L >> 3; i != 0; --i) {
+		if (((p1[0] ^ p2[0]) | (p1[1] ^ p2[1])
+			| (p1[2] ^ p2[2]) | (p1[3] ^ p2[3])
+			| (p1[4] ^ p2[4]) | (p1[5] ^ p2[5])
+			| (p1[6] ^ p2[6]) | (p1[7] ^ p2[7])) != 0)
+		{
+			break;
+		}
+		p1 += 8;
+		p2 += 8;
+	}
+	L -= (uimr)(p1 - ptr1);
+#endif
 	for (i = L; i != 0; --i) {
 		if (*p1++ != *p2++) {
 			--p1;
