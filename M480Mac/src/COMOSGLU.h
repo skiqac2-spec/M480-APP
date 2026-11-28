@@ -677,15 +677,17 @@ GLOBALOSGLUPROC Screen_OutputFrame(ui3p screencurrentbuff)
 
 #if M480UI
 	/*
-		SCH-M480: look for screen changes 30 times a second,
+		SCH-M480: look for screen changes 20 times a second,
 		comparing 300KB of video memory every tick costs too much
 	*/
 	{
 		static ui3b m480_frame = 0;
 
-		if (0 != (++m480_frame & 1)) {
+		/* 20 times a second */
+		if (++m480_frame < 3) {
 			return;
 		}
+		m480_frame = 0;
 	}
 #endif
 	if (! EmVideoDisable) {
