@@ -5778,6 +5778,10 @@ LRESULT CALLBACK Win32WMProc(HWND hwnd,
 		case WM_RBUTTONDOWN:
 		case WM_RBUTTONUP:
 			return 0;
+		case WM_SETCURSOR:
+			/* hide the system cursor of the optical pad */
+			SetCursor(NULL);
+			return TRUE;
 		case WM_KEYDOWN:
 		case WM_SYSKEYDOWN:
 			if (m480_listMode) {
@@ -5787,11 +5791,8 @@ LRESULT CALLBACK Win32WMProc(HWND hwnd,
 			wparam = M480_RealVK(wparam);
 			if (M480_ArrowMouse(wparam)) {
 				/* optical pad / arrows: pointer */
-			} else if ((VK_RETURN == wparam) && (0 != (lparam & 0x01000000))) {
-				/* center key of the pad: mouse button */
-				if (! TestBit(lparam, 30)) {
-					SetCurMouseButton(trueblnr);
-				}
+			} else if ((VK_RETURN == wparam) && M480_PadIsMouse()) {
+				/* pad center while it acts as a mouse: the tap clicks */
 			} else if (! TestBit(lparam, 30)) { /* ignore repeats */
 				DoVKcode(wparam, lparam >> 24, trueblnr);
 			}
@@ -5808,8 +5809,7 @@ LRESULT CALLBACK Win32WMProc(HWND hwnd,
 			{
 				return TRUE;
 			}
-			if ((VK_RETURN == wparam) && (0 != (lparam & 0x01000000))) {
-				SetCurMouseButton(falseblnr);
+			if ((VK_RETURN == wparam) && M480_PadIsMouse()) {
 				return TRUE;
 			}
 			DoVKcode(wparam, lparam >> 24, falseblnr);

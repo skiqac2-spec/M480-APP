@@ -4,10 +4,10 @@
     <parm name="AppName" value="M480 Mac" />
     <parm name="InstallDir" value="%CE1%\M480Mac" translation="install" />
     <parm name="NumDirs" value="1" />
-    <parm name="NumFiles" value="2" />
+    <parm name="NumFiles" value="3" />
     <parm name="NumRegKeys" value="0" />
     <parm name="NumRegVals" value="0" />
-    <parm name="NumShortcuts" value="1" />
+    <parm name="NumShortcuts" value="2" />
   </characteristic>
   <characteristic type="FileOperation">
     <characteristic type="%InstallDir%" translation="install">
@@ -15,6 +15,11 @@
       <characteristic type="M480Mac.exe" translation="install">
         <characteristic type="Extract">
           <parm name="Source" value="M480Mac.exe" />
+        </characteristic>
+      </characteristic>
+      <characteristic type="M480Mac320.exe" translation="install">
+        <characteristic type="Extract">
+          <parm name="Source" value="M480Mac320.exe" />
         </characteristic>
       </characteristic>
       <characteristic type="README.txt" translation="install">
@@ -28,6 +33,11 @@
       <characteristic type="M480 Mac.lnk" translation="install">
         <characteristic type="Shortcut">
           <parm name="Source" value="%InstallDir%\M480Mac.exe" translation="install" />
+        </characteristic>
+      </characteristic>
+      <characteristic type="M480 Mac 320.lnk" translation="install">
+        <characteristic type="Shortcut">
+          <parm name="Source" value="%InstallDir%\M480Mac320.exe" translation="install" />
         </characteristic>
       </characteristic>
     </characteristic>

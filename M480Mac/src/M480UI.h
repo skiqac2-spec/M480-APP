@@ -18,8 +18,16 @@
 
 #define M480_W 320
 #define M480_H 320
+#if vMacScreenWidth <= 320
+/* small Mac screen (320x240): shown 1:1, always sharp */
+#define M480Native 1
+#define M480_MacW vMacScreenWidth
+#define M480_MacH vMacScreenHeight
+#else
+#define M480Native 0
 #define M480_MacW (vMacScreenWidth / 2)
 #define M480_MacH (vMacScreenHeight / 2)
+#endif
 #define M480_BarY M480_MacH
 #define M480_BarH (M480_H - M480_BarY)
 
@@ -75,6 +83,8 @@ LOCALVAR ui4b m480_cval[M480_CacheSize];
 LOCALVAR ui4b m480_gray[5];
 /* black pixel pairs of one byte, 4 lanes (one per byte of the result) */
 LOCALVAR ui5b m480_cnt4[256];
+
+LOCALVAR blnr m480_zoom = falseblnr;
 
 /* touch state */
 LOCALVAR blnr m480_macPress = falseblnr;
@@ -407,6 +417,12 @@ LOCALFUNC blnr M480_Init(void)
 		m480_cnt4[i] = c;
 	}
 
+#if M480Native
+	m480_zoom = trueblnr;
+#endif
+	ShowCursor(FALSE);
+	SetCursor(NULL);
+
 	/* raw hardware keys, no Hangul composition */
 	(void) ImmAssociateContext(MainWnd, (HIMC)0);
 	(void) SetThreadPriority(GetCurrentThread(),
@@ -504,7 +520,6 @@ LOCALPROC M480_DrawNoRom(void)
 
 /* --- zoom: 1:1 view of a 320x240 part of the Mac screen --- */
 
-LOCALVAR blnr m480_zoom = falseblnr;
 LOCALVAR int m480_vx = 0;
 LOCALVAR int m480_vy = 0;
 #define M480_PanMarginH 56
@@ -552,6 +567,9 @@ LOCALPROC M480_UpdatePalette(void);
 
 LOCALPROC M480_SetZoom(blnr on)
 {
+#if M480Native
+	on = trueblnr;
+#endif
 	m480_zoom = on;
 	if (on) {
 		/* start centered on the pointer */
@@ -853,7 +871,11 @@ LOCALPROC M480_DrawBar(void)
 		if ((m480_kCommand <= i) && (i <= m480_kShift)) {
 			_tcscpy(sub, m480_modOn[i] ? TEXT("켜짐") : TEXT(""));
 		} else if (m480_kZoom == i) {
+#if M480Native
+			_tcscpy(sub, TEXT("320x240"));
+#else
 			_tcscpy(sub, m480_zoom ? TEXT("확대 1:1") : TEXT("전체 1/2"));
+#endif
 		} else if (m480_kSpeed == i) {
 			switch (SpeedValue) {
 				case 0:
@@ -1007,6 +1029,20 @@ LOCALPROC M480_MacMouse(int x, int y)
 }
 
 LOCALVAR int m480_arrowRun = 0;
+/*
+	the optical pad can work as a mouse (moves the system cursor,
+	center press = tap) and send arrow / return keys at the same time;
+	while it is acting as a mouse the keys are ignored, otherwise one
+	press would move or click twice
+*/
+LOCALVAR DWORD m480_lastHover = 0;
+LOCALVAR blnr m480_hoverSeen = falseblnr;
+
+LOCALFUNC blnr M480_PadIsMouse(void)
+{
+	return m480_hoverSeen && (GetTickCount() - m480_lastHover < 1500);
+}
+
 LOCALVAR DWORD m480_arrowTime = 0;
 
 /* optical pad / arrow keys move the pointer, faster when held */
@@ -1018,6 +1054,18 @@ LOCALFUNC blnr M480_ArrowMouse(WPARAM vk)
 	int mx;
 	int my;
 	DWORD now = GetTickCount();
+
+	if (M480_PadIsMouse()) {
+		switch (vk) {
+			case VK_LEFT:
+			case VK_RIGHT:
+			case VK_UP:
+			case VK_DOWN:
+				return trueblnr; /* swallow, the cursor already moved */
+			default:
+				return falseblnr;
+		}
+	}
 
 	switch (vk) {
 		case VK_LEFT:
@@ -1423,6 +1471,8 @@ LOCALFUNC blnr M480_Touch(UINT msg, LPARAM lparam)
 				&& (y - m480_yoff < M480_BarY))
 			{
 				/* moving without a press (optical pad cursor) */
+				m480_hoverSeen = trueblnr;
+				m480_lastHover = GetTickCount();
 				M480_MacMouse(x, y);
 			}
 			break;

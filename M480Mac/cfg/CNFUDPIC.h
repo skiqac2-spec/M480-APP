@@ -33,7 +33,11 @@
 #define kRAMb_Size 0x00400000
 
 #define IncludeVidMem 1
+#ifdef M480_SMALL
+#define kVidMemRAM_Size 0x00020000
+#else
 #define kVidMemRAM_Size 0x00080000
+#endif
 
 #define EmVidCard 1
 #define kVidROM_Size 0x000800

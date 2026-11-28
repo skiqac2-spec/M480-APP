@@ -22,8 +22,14 @@
 #define IncludeSonyNew 1
 #define IncludeSonyNameNew 1
 
+#ifdef M480_SMALL
+/* 320x240: the M480 screen shows it 1:1, no scaling */
+#define vMacScreenHeight 240
+#define vMacScreenWidth 320
+#else
 #define vMacScreenHeight 480
 #define vMacScreenWidth 640
+#endif
 #define vMacScreenDepth 3
 
 #define kROM_Size 0x00040000

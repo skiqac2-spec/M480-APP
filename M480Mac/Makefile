@@ -13,12 +13,24 @@ CFLAGS  := $(ARCHF) $(CEDEFS) -O2 -fomit-frame-pointer -Wall -Wno-unused -Wno-po
 SRCS := MINEM68K OSGLUWIN GLOBGLUE M68KITAB VIAEMDEV VIA2EMDV IWMEMDEV SCCEMDEV RTCEMDEV \
         ROMEMDEV SCSIEMDV SONYEMDV SCRNEMDV VIDEMDEV MOUSEMDV ADBEMDEV ASCEMDEV PROGMAIN
 OBJS := $(addprefix build/,$(addsuffix .o,$(SRCS))) build/res.o
+OBJS_S := $(addprefix build/s/,$(addsuffix .o,$(SRCS))) build/res.o
 
-all: build/M480Mac.exe
+all: build/M480Mac.exe build/M480Mac320.exe
 
 build/%.o: src/%.c src/*.h cfg/*.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -c $< -o $@
+
+# 320x240 Mac screen (1:1 on the M480)
+build/s/%.o: src/%.c src/*.h cfg/*.h
+	@mkdir -p build/s
+	$(CC) $(CFLAGS) -DM480_SMALL -c $< -o $@
+
+build/M480Mac320.exe: $(OBJS_S)
+	$(CC) $(ARCHF) -o $@ $(OBJS_S) -Wl,--stack,0x40000 -static-libgcc \
+	  -lcommctrl -laygshell -lm
+	cp $@ build/M480Mac320-sym.exe
+	$(STRIP) $@
 
 build/res.o: cfg/main.rc
 	@mkdir -p build

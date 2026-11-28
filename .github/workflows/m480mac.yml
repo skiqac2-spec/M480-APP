@@ -43,8 +43,8 @@ jobs:
           export PATH=/opt/cegcc/bin:$PATH
           make -j4
           /opt/cegcc/bin/arm-mingw32ce-objdump -p build/M480Mac.exe | grep "DLL Name" || true
-          mkdir -p out sym && cp build/M480Mac.exe README.txt _setup.xml out/ && cp build/M480Mac-sym.exe sym/
-          cd out && gcab -c -z M480Mac.cab _setup.xml M480Mac.exe README.txt && rm _setup.xml
+          mkdir -p out sym && cp build/M480Mac.exe build/M480Mac320.exe README.txt _setup.xml out/ && cp build/M480Mac-sym.exe build/M480Mac320-sym.exe sym/
+          cd out && gcab -c -z M480Mac.cab _setup.xml M480Mac.exe M480Mac320.exe README.txt && rm _setup.xml
 
       - name: Upload
         uses: actions/upload-artifact@v4
