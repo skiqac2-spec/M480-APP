@@ -28,6 +28,13 @@ void ev_push(int type, int a, int b, int c)
     vm_wake_event();
 }
 int ev_pending(void) { return evh != evt; }
+int ev_pop(int *e)
+{
+    if (evh == evt) return 0;
+    e[0] = evq[evh][0]; e[1] = evq[evh][1]; e[2] = evq[evh][2]; e[3] = evq[evh][3];
+    evh = (evh + 1) % EVQ;
+    return 1;
+}
 void ev_clear(void) { evh = evt = 0; }
 
 #define F(o) OBJ_FIELDS(o)

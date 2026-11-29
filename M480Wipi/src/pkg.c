@@ -148,7 +148,8 @@ static void scan_jar(Pkg *p)
     ZipEnt *e;
     int classes = 0;
     if (!p->jar) return;
-    if (zip_find(p->jar, "client.bin", 1)) p->kind = PKG_KTF_NATIVE;
+    for (i = 0; i < p->jar->n; i++)
+        if (!strncmp(p->jar->ents[i].name, "client.bin", 10)) { p->kind = PKG_KTF_NATIVE; break; }
     if (zip_find(p->jar, "binary.mod", 1)) p->kind = PKG_LGT_NATIVE;
     for (i = 0; i < p->jar->n; i++) {
         e = &p->jar->ents[i];

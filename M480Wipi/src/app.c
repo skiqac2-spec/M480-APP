@@ -7,6 +7,7 @@
 #include "audio.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 const char *pkg_prop_first(Pkg *p, int i, const char **val);
 extern const u8 rt_jar[];
@@ -15,6 +16,66 @@ extern const u32 rt_jar_len;
 static Pkg pkg;
 static Zip *rtzip;
 static int running;
+
+/* ---- KTF native (WIPI-C / Clet) games: client.bin runs on the CPU ---- */
+#include "ktf.h"
+static KtfGame kgame;
+static int ktf_mode;
+int ev_pop(int *e);
+
+static void ktf_log_to_vm(const char *s) { vm_log("%s", s); }
+
+static int ktf_app_start(const char *path, int scr_w, int scr_h, const char *savebase, char *err, int errmax)
+{
+    char e2[300];
+    if (!ktf_open(&kgame, path, e2, sizeof e2)) { snprintf(err, errmax, "%s", e2); return 0; }
+    if (scr_w > 0 && scr_h > 0 && (kgame.scr_w != scr_w || kgame.scr_h != scr_h)) vm_log("ktf: game screen %dx%d (selected %dx%d ignored)", kgame.scr_w, kgame.scr_h, scr_w, scr_h);
+    host.carrier = CARRIER_KTF;
+    host.screen = surf_alloc(kgame.scr_w, kgame.scr_h, 0);
+    if (!host.screen) { snprintf(err, errmax, "메모리 부족"); return 0; }
+    memset(host.screen->px, 0, (size_t)kgame.scr_w * kgame.scr_h * 2);
+    surf_set_screen(host.screen);
+    snprintf(host.savedir, sizeof host.savedir, "%s/%s", savebase, pkg.id);
+    pal_mkdir(savebase);
+    pal_mkdir(host.savedir);
+    snprintf(kgame.savedir, sizeof kgame.savedir, "%s", host.savedir);
+    if (kgame.name[0]) snprintf(pkg.name, sizeof pkg.name, "%s", kgame.name);
+    ktf_log_hook = ktf_log_to_vm;
+    vm_log("start KTF native %s [%s] %dx%d", kgame.name, path, kgame.scr_w, kgame.scr_h);
+    ev_clear();
+    if (!ktf_start(&kgame, host.screen, e2, sizeof e2)) { snprintf(err, errmax, "%s", e2); ktf_close(&kgame); return 0; }
+    ktf_mode = 1;
+    running = 1;
+    return 1;
+}
+
+static int ktf_app_step(void)
+{
+    int e[4];
+    while (ev_pop(e)) {
+        switch (e[0]) {
+        case EV_KEY_PRESS: ktf_key(1, e[1]); break;
+        case EV_KEY_REPEAT: ktf_key(2, e[1]); break;
+        case EV_KEY_RELEASE: ktf_key(0, e[1]); break;
+        case EV_PTR_PRESS: ktf_pointer(1, e[1], e[2]); break;
+        case EV_PTR_RELEASE: ktf_pointer(2, e[1], e[2]); break;
+        case EV_PTR_DRAG: ktf_pointer(3, e[1], e[2]); break;
+        case EV_REPAINT: ktf_request_repaint(); break;
+        case EV_PAUSE: ktf_pause(1); break;
+        case EV_RESUME: ktf_pause(0); break;
+        case EV_QUIT: ktf_quit(); break;
+        }
+    }
+    if (!ktf_step()) {
+        const char *m = ktf_fail_message();
+        if (m && m[0]) snprintf(host.fail, sizeof host.fail, "%s", m);
+        running = 0;
+        ktf_mode = 0;
+        ktf_close(&kgame);
+        snd_stop_all();
+    }
+    return running;
+}
 
 static const u8 *zip_src(void *ctx, const char *name, int *len)
 {
@@ -67,8 +128,14 @@ int app_start(const char *path, int carrier, int scr_w, int scr_h, const char *s
     Class *mc, *jlet;
     char tmp[64];
     if (!pkg_open(&pkg, path)) { snprintf(err, errmax, "게임 파일을 열 수 없습니다"); return 0; }
-    if (pkg.kind == PKG_KTF_NATIVE || pkg.kind == PKG_LGT_NATIVE || pkg.kind == PKG_CLET) {
-        snprintf(err, errmax, "이 게임은 %s 형식(ARM 기계어)이라 아직 지원하지 않습니다.", pkg_kind_text(pkg.kind));
+    ktf_mode = 0;
+    if (pkg.kind == PKG_KTF_NATIVE || pkg.kind == PKG_CLET) {
+        char where[512];
+        snprintf(where, sizeof where, "%s", pkg.folder[0] ? pkg.folder : path);
+        return ktf_app_start(where, scr_w, scr_h, savebase, err, errmax);
+    }
+    if (pkg.kind == PKG_LGT_NATIVE) {
+        snprintf(err, errmax, "LGT 네이티브(binary.mod) 게임은 아직 지원하지 않습니다.");
         return 0;
     }
     if (carrier < 0) carrier = pkg.carrier_guess;
@@ -122,6 +189,7 @@ int app_step(int budget_ms)
     Thread *t;
     int alive = 0;
     if (!running) return 0;
+    if (ktf_mode) return ktf_app_step();
     vm_run(budget_ms);
     for (t = vm.threads; t; t = t->next) if (t->state != TS_DEAD) alive++;
     if (!alive || vm.quit || host.quit_requested) { running = 0; snd_stop_all(); }
@@ -131,6 +199,7 @@ int app_step(int budget_ms)
 int app_idle_ms(void)
 {
     u32 w;
+    if (ktf_mode) { int d = ev_pending() ? 0 : ktf_idle_ms(); return d > 100 ? 100 : d; }
     if (vm_runnable()) return 0;
     w = vm_next_wake();
     if (w == 0xFFFFFFFFu) return 100;

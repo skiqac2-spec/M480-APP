@@ -502,8 +502,8 @@ static void draw_list(void)
         rect(6, y + 7, 34, 18, carrier_col(g->carrier));
         text_c(23, y + 9, carrier_tag(g->carrier), (12 << 4) | 1, 0xFFFFFF);
         text_fit(46, y + 3, fw - 52, g->name, F_ITEM, 0xFFFFFF);
-        snprintf(sub, sizeof sub, "%s · %s", g->kind == PKG_JAVA ? "Java" : "지원 안 됨(네이티브)", fn ? fn + 1 : g->path);
-        text_fit(46, y + 22, fw - 52, sub, F_SMALL, g->kind == PKG_JAVA ? 0x9AA8BC : 0xE08060);
+        snprintf(sub, sizeof sub, "%s · %s", g->kind == PKG_JAVA ? "Java" : (g->kind == PKG_KTF_NATIVE || g->kind == PKG_CLET) ? "KTF C (네이티브)" : "지원 안 됨(LGT 네이티브)", fn ? fn + 1 : g->path);
+        text_fit(46, y + 22, fw - 52, sub, F_SMALL, g->kind == PKG_JAVA ? 0x9AA8BC : (g->kind == PKG_KTF_NATIVE || g->kind == PKG_CLET) ? 0x80C8A0 : 0xE08060);
     }
     soft_bar("메뉴", "종료");
 }
@@ -762,7 +762,7 @@ void ui_key(int vk, int down, int repeat)
         if (vk == VK_UP_ && ngames) sel = (sel + ngames - 1) % ngames;
         else if (vk == VK_DOWN_ && ngames) sel = (sel + 1) % ngames;
         else if ((vk == VK_RETURN_ || vk == VK_RIGHT_) && ngames) {
-            if (games[sel].kind != PKG_JAVA) show_msg("이 게임은 ARM 기계어(네이티브) 형식이라 아직 실행할 수 없습니다. Java 형식 게임만 지원합니다.", M_LIST);
+            if (games[sel].kind == PKG_LGT_NATIVE || games[sel].kind == PKG_BAD) show_msg("이 게임은 LGT 네이티브(binary.mod) 형식이라 아직 실행할 수 없습니다. Java 게임과 KTF C 게임을 지원합니다.", M_LIST);
             else open_carrier_dialog();
         }
         else if (vk == VK_F1_ || vk == VK_TAB_) { opt_sel = 0; set_mode(M_OPTIONS); }
