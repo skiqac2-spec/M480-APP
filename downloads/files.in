@@ -42,7 +42,7 @@ M480Call/README.txt	-	사용 설명서 (테스트 순서)
 M480Comic/M480Comic.cab	-	설치 파일 - 누르면 설치
 M480Comic/M480Comic.exe	-	설치 없이 쓰는 실행 파일
 M480Comic/README.txt	-	사용 설명서
-@M480Wipi	M480 WIPI 피처폰 게임 에뮬레이터	2026-11-23 화면 겹침·시작 오류 수정
+@M480Wipi	M480 WIPI 피처폰 게임 에뮬레이터	2026-11-30 KTF C 게임(네이티브) 실행 지원 테스트판
 M480Wipi/M480Wipi.cab	-	설치 파일 - 누르면 설치
 M480Wipi/M480Wipi.exe	-	설치 없이 쓰는 실행 파일
 M480Wipi/README.txt	-	사용 설명서 (게임 넣는 폴더 안내)

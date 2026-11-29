@@ -73,9 +73,18 @@ M480 WIPI - SCH-M480(Windows Mobile 6.1)용 피처폰 게임 에뮬레이터
     Form/List/Alert, Media Player), com.skt.m 확장 일부, Nokia FullCanvas
   - 이미지: PNG, GIF, BMP, JPEG(기본형)
   - 소리: MMF(SMAF, 벨소리 형식), MIDI, WAV - 간이 신디사이저로 재생
+지원: KTF C 게임 (WIPI-C / Clet, jar 안에 client.bin 이 있는 게임) - 테스트판
+  - 게임 프로그램(ARM 기계어)을 M480 CPU에서 그대로 실행합니다.
+  - 목록에 초록색 "KTF C (네이티브)"로 표시됩니다.
+  - 게임 폴더를 통째로(또는 zip으로) 넣으세요: __adf__ + <AID>.jar +
+    처음 실행 때 받은 데이터 파일(i_pack.dat 등) + 인증 파일(cert.c2s,
+    appinfo.dat). 데이터·인증 파일이 빠지면 게임이 시작되지 않을 수 있습니다.
+  - 인증 파일은 원래 휴대폰 번호에 묶여 있을 수 있습니다. 게임 폴더(또는
+    save\게임ID\)에 phone.txt 를 만들고 원래 폰 번호(예: 01612345678)를
+    적어 두면 그 번호로 실행합니다.
 지원 안 됨(아직):
-  - KTF·LGT의 "네이티브" 게임 (jar 안에 client.bin / binary.mod 만 있고
-    .class 가 없는 게임, WIPI-C). 목록에 주황색 "지원 안 됨"으로 표시됩니다.
+  - LGT의 "네이티브" 게임 (jar 안에 binary.mod). 목록에 주황색 "지원 안 됨"으로
+    표시됩니다.
   - 네트워크 접속, 문자 보내기, 3D(com.skt.m3d)
 
 8. 문제 해결
