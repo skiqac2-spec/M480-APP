@@ -26,10 +26,10 @@ AbyssPaladin/README.txt	1413	사용 설명서 (넣는 법·조작·패스워드)
 M480Batt/M480Batt.cab	30536	설치 파일 - 누르면 설치 (설치 후 [자동 켜짐] 권장)
 M480Batt/M480Batt.exe	57344	설치 없이 쓰는 실행 파일
 M480Batt/README.txt	3820	사용 설명서 (판정 결과 뜻)
-@M480Home	M480 홈 1.9 (아래 단추 줄 → 소프트키, 위젯 크기)	2026-11-30 소프트키로 전체 앱·설정
-M480Home/M480Home.cab	99707	설치 파일 - 누르면 설치 (켤 때 자동 시작)
-M480Home/M480Home.exe	169472	설치 없이 쓰는 실행 파일
-M480Home/README.txt	9886	사용 설명서
+@M480Home	M480 홈 2.0 (데이터 사용량 위젯, 소프트키로 전체 앱·설정)	2026-11-30 데이터 위젯
+M480Home/M480Home.cab	103722	설치 파일 - 누르면 설치 (켤 때 자동 시작)
+M480Home/M480Home.exe	176128	설치 없이 쓰는 실행 파일
+M480Home/README.txt	10337	사용 설명서
 @M480Emu	M480 게임 에뮬레이터 모음 (PS1·GBA·패미컴·슈퍼패미컴·게임보이·메가드라이브)	2026-11-27 소리 늘어짐·음높이 흔들림 수정
 M480Emu/M480Emu.cab	2612567	설치 파일 - 누르면 설치 (설치 위치는 Storage Card 권장)
 M480Emu/M480Emu.zip	2363294	설치 없이 쓰는 폴더 (압축 풀어 M480Emu 폴더째 복사)
@@ -38,17 +38,17 @@ M480Emu/README.txt	8704	사용 설명서 (터치 버튼·키 배치·속도 설�
 M480Call/M480Call.cab	33646	설치 파일 - 누르면 설치
 M480Call/M480Call.exe	64000	설치 없이 쓰는 실행 파일
 M480Call/README.txt	3016	사용 설명서 (테스트 순서)
-@M480Comic	M480 만화 뷰어 1.1 (사이트 이미지만 화면 맞춤 표시)	2026-11-23 TLS 1.3 지원
-M480Comic/M480Comic.cab	476657	설치 파일 - 누르면 설치
-M480Comic/M480Comic.exe	768000	설치 없이 쓰는 실행 파일
+@M480Comic	M480 만화 뷰어 1.2 (사이트 이미지만 화면 맞춤 표시)	2026-11-30 데이터 사용량 기록
+M480Comic/M480Comic.cab	459033	설치 파일 - 누르면 설치
+M480Comic/M480Comic.exe	769536	설치 없이 쓰는 실행 파일
 M480Comic/README.txt	4313	사용 설명서
 @M480Wipi	M480 WIPI 피처폰 게임 에뮬레이터	2026-11-30 KTF C 게임(네이티브) 실행 지원 테스트판
 M480Wipi/M480Wipi.cab	307297	설치 파일 - 누르면 설치
 M480Wipi/M480Wipi.exe	444416	설치 없이 쓰는 실행 파일
 M480Wipi/README.txt	4779	사용 설명서 (게임 넣는 폴더 안내)
-@M480Web	M480Web 웹 브라우저 (TLS 1.2)	2026-11-27 부드러운 스크롤 버튼
-M480Web/M480Web.cab	318892	설치 파일 - 누르면 설치 (설치 중 브라우저가 종료됨)
-M480Web/M480Web.exe	512512	설치 없이 쓰는 실행 파일
+@M480Web	M480Web 웹 브라우저 (TLS 1.2)	2026-11-30 데이터 사용량 기록 (M480 홈 데이터 위젯)
+M480Web/M480Web.cab	308176	설치 파일 - 누르면 설치 (설치 중 브라우저가 종료됨)
+M480Web/M480Web.exe	513536	설치 없이 쓰는 실행 파일
 M480Web/README.txt	8389	사용 설명서
 @AbyssLabyrinth	심연의 미궁 (1인칭 던전 RPG)	2026-11-23 소프트키 수정
 AbyssLabyrinth/Abyss_WM61.exe	153088	게임 실행 파일
@@ -60,9 +60,9 @@ AbyssLabyrinth/Abyss_WM61.exe	153088	게임 실행 파일
 M480Music/M480Music.cab	96728	설치 파일 - 누르면 설치
 M480Music/M480Music.exe	161792	설치 없이 쓰는 실행 파일
 M480Music/README.txt	6121	사용 설명서
-@M480Tube	M480Tube 유튜브 뷰어 3.7	2026-11-27
-M480Tube/M480Tube.cab	1311177	설치 파일 - 누르면 설치
-M480Tube/M480Tube.exe	2764288	설치 없이 쓰는 실행 파일
+@M480Tube	M480Tube 유튜브 뷰어 3.8	2026-11-30 데이터 사용량 기록
+M480Tube/M480Tube.cab	1313466	설치 파일 - 누르면 설치
+M480Tube/M480Tube.exe	2765312	설치 없이 쓰는 실행 파일
 M480Tube/README.txt	8035	사용 설명서
 @M480Nico	M480Nico 니코니코 동화 뷰어 0.1 테스트판	2026-11-28 검색·랭킹·재생
 M480Nico/M480Nico.cab	1302126	설치 파일 - 누르면 설치
