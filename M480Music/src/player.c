@@ -845,7 +845,9 @@ static RECT g_hit[5];               /* 머리말 버튼: 탭0/뒤로, 탭1, 재�
 /* 재생 대기열: NULL이면 전체 곡 */
 static int *g_queue;
 static int g_qLen;
-static HBITMAP g_bb;                /* 백버퍼 */
+static HBITMAP g_bb;                /* 백버퍼 (16bit DIB: 반투명 그리기용으로 픽셀 직접 접근) */
+static unsigned short *g_bbBits;
+static int g_bbStride;
 static int g_bbW, g_bbH;
 static int g_busy;                  /* 목록 검색 중 */
 static DWORD g_tick;                /* 이퀄라이저 애니메이션 */
@@ -1702,6 +1704,100 @@ static void paint_set(HDC dc, const Status *st)
     text(dc, L"설정", 0, 0, W, S(42), fHead, C_TEXT, TC);
 }
 
+static void redraw(void) { InvalidateRect(g_hwnd, NULL, FALSE); }
+
+/* ---------------------------------------------------------------- 반투명 스크롤 버튼 */
+/* M480Web/M480Tube와 같은 방식: 오른쪽 아래 고정 ▲/▼, 누르고 있으면 점점 빨라지며 스크롤,
+ * 짧게 톡 누르면 화면 1/3쯤 미끄러지듯 이동 */
+#define SB_BS  S(40)
+#define SB_GAP S(6)
+static int g_sbdrag;                /* 0 / 1=▲ / 2=▼ */
+static DWORD g_sbt0;
+
+static int sb_view_bottom(void) { return g_scr == SCR_LIB ? L_listBot : H; }
+
+static int sb_visible(void)
+{
+    if (g_scr == SCR_NOW && g_curIndex >= 0) return 0;
+    return max_scroll(g_scr) > 0 && sb_view_bottom() > 2 * SB_BS + 3 * SB_GAP + S(40);
+}
+
+static void sb_rects(RECT *up, RECT *dn)
+{
+    int b = sb_view_bottom();
+    SetRect(dn, W - SB_BS - SB_GAP - S(4), b - SB_BS - SB_GAP, W - SB_GAP - S(4), b - SB_GAP);
+    SetRect(up, dn->left, dn->top - SB_BS - SB_GAP, dn->right, dn->top - SB_GAP);
+}
+
+/* 백버퍼 사각형에 색 c(RGB565)를 a/256 만큼 섞기 */
+static void blend_rect(HDC dc, int x0, int y0, int x1, int y1, unsigned short c, int a)
+{
+    int x, y, cr = c >> 11, cg = (c >> 5) & 63, cb = c & 31;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > g_bbW) x1 = g_bbW;
+    if (y1 > g_bbH) y1 = g_bbH;
+    if (x0 >= x1 || y0 >= y1) return;
+    if (!g_bbBits) {
+        fill(dc, x0, y0, x1 - x0, y1 - y0, RGB((cr << 3) * a / 256, (cg << 2) * a / 256, (cb << 3) * a / 256));
+        return;
+    }
+    for (y = y0; y < y1; y++) {
+        unsigned short *p = g_bbBits + y * g_bbStride;
+        for (x = x0; x < x1; x++) {
+            unsigned v = p[x];
+            int r = v >> 11, g = (v >> 5) & 63, b = v & 31;
+            r += ((cr - r) * a) >> 8;
+            g += ((cg - g) * a) >> 8;
+            b += ((cb - b) * a) >> 8;
+            p[x] = (unsigned short)((r << 11) | (g << 5) | b);
+        }
+    }
+}
+
+static void sb_draw(HDC dc, const RECT *r, int up, int pressed, int enabled)
+{
+    int cx = (r->left + r->right) / 2, cy = (r->top + r->bottom) / 2, k, rad = S(6), i;
+    /* 어두운 화면이라 흰색을 살짝 섞은 유리 느낌, 누르면 코랄색 */
+    unsigned short bg = pressed ? 0xFB8A /* 코랄 */ : 0xFFFF, ac = enabled ? 0xFFFF : 0x8410;
+    int a = pressed ? 190 : 52;
+    /* 둥근 모서리 반투명 사각형: 줄마다 양 끝을 깎음 */
+    for (i = 0; i < r->bottom - r->top; i++) {
+        int hgt = r->bottom - r->top, d = 0, inset = 0;
+        if (i < rad) d = rad - i;
+        else if (i >= hgt - rad) d = i - (hgt - rad) + 1;
+        if (d > 0) {
+            int q = 0;
+            while ((q + 1) * (q + 1) <= rad * rad - (d - 1) * (d - 1)) q++;
+            inset = rad - q;
+        }
+        blend_rect(dc, r->left + inset, r->top + i, r->right - inset, r->top + i + 1, bg, a);
+    }
+    for (k = 0; k < S(9); k++) {               /* 화살표 */
+        int yy = up ? cy - S(5) + k : cy + S(4) - k;
+        blend_rect(dc, cx - k, yy, cx + k + 1, yy + 1, ac, enabled ? 235 : 140);
+    }
+}
+
+static void sb_paint(HDC dc)
+{
+    RECT up, dn;
+    if (!sb_visible()) return;
+    sb_rects(&up, &dn);
+    sb_draw(dc, &up, 1, g_sbdrag == 1, g_scroll[g_scr] > 0);
+    sb_draw(dc, &dn, 0, g_sbdrag == 2, g_scroll[g_scr] < max_scroll(g_scr));
+}
+
+/* 누르고 있는 동안: 오래 누를수록 빨라짐 */
+static void sb_step(int dir)
+{
+    int ms = (int)(GetTickCount() - g_sbt0), step = S(3) + S(ms / 45);
+    if (step > S(26)) step = S(26);
+    g_scroll[g_scr] += dir * step;
+    clamp_scroll(g_scr);
+    redraw();
+}
+
 /* ---------------------------------------------------------------- 그리기 진입점 */
 static void paint_all(HDC hdc)
 {
@@ -1709,8 +1805,20 @@ static void paint_all(HDC hdc)
     HBITMAP old;
     Status st = get_status();
     if (!g_bb || g_bbW != W || g_bbH != H) {
+        struct { BITMAPINFOHEADER h; DWORD m[3]; } bi;
         if (g_bb) DeleteObject(g_bb);
-        g_bb = CreateCompatibleBitmap(hdc, W, H);
+        memset(&bi, 0, sizeof(bi));
+        bi.h.biSize = sizeof(BITMAPINFOHEADER);
+        bi.h.biWidth = W;
+        bi.h.biHeight = -H;
+        bi.h.biPlanes = 1;
+        bi.h.biBitCount = 16;
+        bi.h.biCompression = BI_BITFIELDS;
+        bi.m[0] = 0xF800; bi.m[1] = 0x07E0; bi.m[2] = 0x001F;
+        g_bbBits = NULL;
+        g_bb = CreateDIBSection(hdc, (BITMAPINFO *)&bi, DIB_RGB_COLORS, (void **)&g_bbBits, NULL, 0);
+        if (!g_bb) { g_bb = CreateCompatibleBitmap(hdc, W, H); g_bbBits = NULL; }
+        g_bbStride = ((W * 2 + 3) & ~3) / 2;
         g_bbW = W; g_bbH = H;
     }
     dc = CreateCompatibleDC(hdc);
@@ -1718,12 +1826,12 @@ static void paint_all(HDC hdc)
     if (g_scr == SCR_NOW && g_curIndex >= 0) paint_now(dc, &st);
     else if (g_scr == SCR_SET) paint_set(dc, &st);
     else paint_lib(dc, &st);
+    if (g_scr != SCR_NOW || g_curIndex < 0) sb_paint(dc);
     BitBlt(hdc, 0, 0, W, H, dc, 0, 0, SRCCOPY);
     SelectObject(dc, old);
     DeleteDC(dc);
 }
 
-static void redraw(void) { InvalidateRect(g_hwnd, NULL, FALSE); }
 
 /* ---------------------------------------------------------------- 앨범아트 로딩 스레드 */
 typedef struct { int gen, index, bigSz, smallSz; wchar_t path[MAX_PATH]; } ArtReq;
@@ -1939,6 +2047,22 @@ static void on_down(int x, int y)
     t_vel = 0;
     t_pressRow = -1;
     KillTimer(g_hwnd, 2);
+    if (sb_visible()) {
+        RECT up, dn;
+        POINT pt;
+        pt.x = x; pt.y = y;
+        sb_rects(&up, &dn);
+        InflateRect(&up, S(4), S(3));
+        InflateRect(&dn, S(4), S(3));
+        if (PtInRect(&up, pt) || PtInRect(&dn, pt)) {
+            g_sbdrag = PtInRect(&up, pt) ? 1 : 2;
+            g_sbt0 = GetTickCount();
+            sb_step(g_sbdrag == 1 ? -1 : 1);
+            SetTimer(g_hwnd, 3, 25, NULL);     /* 누르고 있으면 계속 스크롤 */
+            SetCapture(g_hwnd);
+            return;
+        }
+    }
     if (g_scr == SCR_LIB) t_pressRow = lib_row_at(x, y);
     else if (g_scr == SCR_SET) t_pressRow = set_row_at(y);
     else if (g_scr == SCR_NOW && st.durMs > 0 &&
@@ -1953,6 +2077,7 @@ static void on_down(int x, int y)
 static void on_move(int x, int y)
 {
     DWORD now = GetTickCount();
+    if (g_sbdrag) return;
     if (!t_down) return;
     if (t_scrub) {
         Status st = get_status();
@@ -2068,6 +2193,20 @@ static void tap_now(int x, int y)
 
 static void on_up(int x, int y)
 {
+    if (g_sbdrag) {
+        int dir = g_sbdrag == 1 ? -1 : 1;
+        g_sbdrag = 0;
+        t_down = 0;
+        KillTimer(g_hwnd, 3);
+        ReleaseCapture();
+        /* 짧게 톡: 화면 1/3쯤 미끄러지듯, 꾹 누름: 손 뗀 자리에서 멈춤 */
+        if (GetTickCount() - g_sbt0 < 220) {
+            t_vel = -dir * 2 * (sb_view_bottom() / 3);
+            SetTimer(g_hwnd, 2, 30, NULL);
+        }
+        redraw();
+        return;
+    }
     if (!t_down) return;
     t_down = 0;
     ReleaseCapture();
@@ -2182,6 +2321,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 1;
     case WM_TIMER:
         if (wp == 2) { on_inertia(); return 0; }
+        if (wp == 3) { if (g_sbdrag) sb_step(g_sbdrag == 1 ? -1 : 1); else KillTimer(hwnd, 3); return 0; }
         {
             static int lastState = -1;
             static DWORD lastPos;
@@ -2220,6 +2360,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_DESTROY:
         KillTimer(hwnd, 1);
         KillTimer(hwnd, 2);
+        KillTimer(hwnd, 3);
         save_settings();
         PostQuitMessage(0);
         return 0;

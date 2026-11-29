@@ -103,10 +103,21 @@ def rows(g,items,folder=False,cur=-1):
         g.text(a,12+art_+10,ry+20,W-art_-40,16,fSmall,C_SUB)
         g.fill(12+art_+10,ry+rowH-1,W,1,C_SEP)
 
+def sbuttons(g,bottom,pressed=0):
+    ov=Image.new("RGBA",g.im.size,(0,0,0,0)); d=ImageDraw.Draw(ov)
+    bs,gap=40,6; dn=(W-bs-gap-4,bottom-bs-gap); up=(dn[0],dn[1]-bs-gap)
+    for k,(x,y) in enumerate((up,dn)):
+        col=(255,112,84,190) if pressed==k+1 else (255,255,255,52)
+        d.rounded_rectangle([x*SC,y*SC,(x+bs)*SC,(y+bs)*SC],radius=6*SC,fill=col)
+        cx,cy=x+bs/2,y+bs/2
+        tri=[(cx-8,cy+4),(cx+8,cy+4),(cx,cy-5)] if k==0 else [(cx-8,cy-4),(cx+8,cy-4),(cx,cy+5)]
+        d.polygon([(a*SC,b*SC) for a,b in tri],fill=(255,255,255,235))
+    g.im.paste(Image.alpha_composite(g.im.convert("RGBA"),ov).convert("RGB"))
+
 def lib(g):
-    g.fill(0,0,W,H,C_BG); rows(g,[(t,a) for a,t in SONGS],cur=0); header(g,0); mini(g)
+    g.fill(0,0,W,H,C_BG); rows(g,[(t,a) for a,t in SONGS],cur=0); header(g,0); mini(g); sbuttons(g,H-50)
 def libf(g):
-    g.fill(0,0,W,H,C_BG); rows(g,FOLDERS,folder=True); header(g,1); mini(g)
+    g.fill(0,0,W,H,C_BG); rows(g,FOLDERS,folder=True); header(g,1); mini(g); sbuttons(g,H-50,pressed=2)
 def libin(g):
     g.fill(0,0,W,H,C_BG); rows(g,[("01 City Lights","Night Drive"),("02 Highway","Night Drive")]); header(g,2); mini(g)
 
