@@ -14,7 +14,8 @@
  *  - 위젯: 음악(M480 뮤직 조작), 배터리, 시계, 메모리, 저장 공간 (홈 한 줄을 차지, 끌어서 옮기기)
  *  - 오늘(Today) 화면이 앞으로 나오면 자동으로 M480Home을 대신 보여 줌 (설정에서 끌 수 있음)
  *
- * 키: 방향키 이동, 가운데(확인) 실행, 왼쪽 소프트키 전체 앱, 오른쪽 소프트키 실행 중, 뒤로 = 홈
+ * 키: 방향키 이동, 가운데(확인) 실행, 왼쪽 소프트키(통화 단추 위) 전체 앱, 오른쪽 소프트키 설정, 뒤로 = 홈
+ *     (아래 단추 줄은 없앰 — 실행 중은 메모리 위젯이나 설정 맨 위에서)
  */
 #include <windows.h>
 #include <shellapi.h>
@@ -37,7 +38,7 @@
 
 #define APP_CLASS L"M480HomeWnd"
 #define APP_TITLE L"M480 홈"
-#define APP_VER   L"1.8"
+#define APP_VER   L"1.9"
 
 #ifndef VK_OFF
 #define VK_OFF 0xDF
@@ -1761,7 +1762,7 @@ static void draw_app_badge_a(App *a, int x, int y, int sz, int alpha)
 }
 static void draw_app_badge(App *a, int x, int y, int sz) { draw_app_badge_a(a, x, y, sz, 255); }
 
-#define NAV_H  S(44)
+#define NAV_H  0          /* 아래 단추 줄 없음 (소프트키로 대신) */
 #define HEAD_H S(30)
 
 static void grid_dims(int *cols, int *rows)
@@ -2875,7 +2876,7 @@ static void paint_wallpick(void)
 }
 
 /* 설정 항목 */
-enum { O_VOL, O_OFF, O_WALL, O_GRID, O_ALPHA, O_BLOCK, O_TODAY, O_AUTO, O_RESET, O_RESCAN, O_QUIT, O_N };
+enum { O_RUN, O_VOL, O_OFF, O_WALL, O_GRID, O_ALPHA, O_BLOCK, O_TODAY, O_AUTO, O_RESET, O_RESCAN, O_QUIT, O_N };
 
 static void paint_settings(void)
 {
@@ -2908,6 +2909,12 @@ static void paint_settings(void)
             const wchar_t *lab = L"", *val = NULL;
             int sw = -1;
             switch (i) {
+            case O_RUN: {
+                static wchar_t rl[40];
+                _snwprintf(rl, 40, L"실행 중인 앱 (%d개)", g_runN);
+                lab = rl; val = L"보기";
+                break;
+            }
             case O_OFF:   lab = L"화면 끄기 (잠자기)"; break;
             case O_TODAY: lab = L"오늘 화면 대신 M480 홈"; sw = g_set.replaceToday; break;
             case O_AUTO:  lab = L"켤 때 자동으로 시작"; sw = autostart_on(); break;
@@ -3207,7 +3214,6 @@ static void paint_all(HDC hdc)
     case SCR_WALL: paint_wallpick(); break;
     case SCR_EDIT: paint_edit(); break;
     }
-    paint_nav();
     g_modalHit0 = -1;
     if (g_scr == SCR_HOME && g_folderOpen >= 0) paint_folder();
     if (g_namePick >= 0) paint_namepick();
@@ -3485,6 +3491,7 @@ static void menu_do(int i)
 static void option_do(int i)
 {
     switch (i) {
+    case O_RUN: go(SCR_RUN); return;
     case O_OFF: screen_off(); break;
     case O_TODAY: g_set.replaceToday = !g_set.replaceToday; save_settings(); break;
     case O_AUTO: autostart_set(!autostart_on()); break;
@@ -3898,7 +3905,7 @@ static int on_key(WPARAM k)
 {
     int cols, rows, n;
     if (k == VK_F1) { go(g_scr == SCR_ALL ? SCR_HOME : SCR_ALL); return 1; }
-    if (k == VK_F2) { go(g_scr == SCR_RUN ? SCR_HOME : SCR_RUN); return 1; }
+    if (k == VK_F2) { go(g_scr == SCR_SET ? SCR_HOME : SCR_SET); return 1; }
     if (k == VK_ESCAPE || k == VK_BACK) {
         if (g_menu.on) { g_menu.on = 0; redraw(); return 1; }
         if (g_editWnd) { name_input_end(0); g_namePick = -1; return 1; }
@@ -3990,6 +3997,39 @@ static void watch_today(void)
 /* ------------------------------------------------------------------ */
 /* 창                                                                   */
 /* ------------------------------------------------------------------ */
+/* 소프트키 두 개를 M480 홈이 앞에 있을 때만 가져옴 (M480Web과 같은 방법)
+   왼쪽(통화 단추 위) = 전체 앱, 오른쪽 = 설정 */
+#define HK_SOFT1 0xB001
+#define HK_SOFT2 0xB002
+#ifndef MOD_KEYUP
+#define MOD_KEYUP 0x1000
+#endif
+typedef BOOL (WINAPI *PFN_Unreg1)(UINT, UINT);
+static int g_softOn;
+static void softkeys_grab(int on)
+{
+#ifndef PREVIEW_W
+    static PFN_Unreg1 unreg;
+    static int looked;
+    if (!looked) {
+        HMODULE m = LoadLibraryW(L"coredll.dll");
+        looked = 1;
+        if (m) unreg = (PFN_Unreg1)GetProcAddressW(m, L"UnregisterFunc1");
+    }
+    if (on && !g_softOn) {
+        if (unreg) { unreg(MOD_KEYUP, VK_F1); unreg(MOD_KEYUP, VK_F2); }
+        if (RegisterHotKey(g_hwnd, HK_SOFT1, MOD_KEYUP, VK_F1)) g_softOn |= 1;
+        if (RegisterHotKey(g_hwnd, HK_SOFT2, MOD_KEYUP, VK_F2)) g_softOn |= 2;
+    } else if (!on && g_softOn) {
+        if (g_softOn & 1) UnregisterHotKey(g_hwnd, HK_SOFT1);
+        if (g_softOn & 2) UnregisterHotKey(g_hwnd, HK_SOFT2);
+        g_softOn = 0;
+    }
+#else
+    (void)on;
+#endif
+}
+
 /* 화면 아래 가운데 키보드(가) 단추가 '실행 중' 단추를 가리지 않게: M480 홈이 앞에 있을 때만 숨김 */
 static void sip_button(int hide)
 {
@@ -4125,6 +4165,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (LOWORD(wp) != WA_INACTIVE) {
             quiet_nudge();
             sip_button(1);
+            softkeys_grab(1);
             SetTimer(hwnd, 8, 300, NULL);   /* 셸이 늦게 다시 띄우는 경우 한 번 더 */
             fit_window();
             read_status();
@@ -4136,6 +4177,18 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         } else {
             KillTimer(hwnd, 8);
             sip_button(0);
+            softkeys_grab(0);
+        }
+        break;
+    case WM_HOTKEY:
+        if (wp == HK_SOFT1 || wp == HK_SOFT2) {
+            if (LOWORD(lp) & MOD_KEYUP) {
+                if (g_editWnd) return 0;
+                if (g_menu.on) g_menu.on = 0;
+                if (wp == HK_SOFT1) go(g_scr == SCR_ALL ? SCR_HOME : SCR_ALL);
+                else go(g_scr == SCR_SET ? SCR_HOME : SCR_SET);
+            }
+            return 0;
         }
         break;
     case WM_POWEREV:
@@ -4157,6 +4210,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         break;
     case WM_DESTROY:
         sip_button(0);
+        softkeys_grab(0);
         KillTimer(hwnd, 1);
         save_settings();
         PostQuitMessage(0);
@@ -4251,6 +4305,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int show)
     ShowWindow(g_hwnd, show);
     UpdateWindow(g_hwnd);
     sip_button(1);
+    softkeys_grab(1);
     scan_running();
     power_init();
 
