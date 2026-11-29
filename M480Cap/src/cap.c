@@ -13,6 +13,7 @@
  */
 #include <windows.h>
 #include <mmsystem.h>
+#include <tlhelp32.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,7 +26,7 @@
 #define FLOAT_CLASS L"M480CapFloat"
 #define TOAST_CLASS L"M480CapToast"
 #define APP_TITLE   L"캡처·녹화"
-#define APP_VER     L"1.4"
+#define APP_VER     L"1.5"
 
 #define WM_SHOWME   (WM_APP + 1)
 #define WM_RECDONE  (WM_APP + 2)
@@ -38,6 +39,7 @@
 #define T_LONG   6   /* 떠 있는 단추 길게 누르기 */
 #define T_RECGO  7   /* 녹화 시작 대기 */
 #define T_SIP    8
+#define T_FG     9   /* 앞에 있는 앱 기억 */
 
 #ifndef WS_EX_NOACTIVATE
 #define WS_EX_NOACTIVATE 0x08000000L
@@ -176,7 +178,7 @@ static HDC g_dc;
 static HFONT fHuge, fBig, fHead, fBold, fNorm, fSmall;
 static HWND g_sipHidden;
 
-enum { SCR_MAIN, SCR_SET, SCR_GAL, SCR_VIEW, SCR_DIR };
+enum { SCR_MAIN, SCR_SET, SCR_GAL, SCR_VIEW, SCR_DIR, SCR_LOG };
 static int g_scr = SCR_MAIN;
 static int g_scroll, g_contentH, g_scroll0, g_downY, g_dragged;
 static int g_down = -1;
@@ -194,7 +196,7 @@ enum {
     B_SHOT = 1, B_REC, B_FLOAT, B_GAL, B_SET, B_HIDE, B_QUIT, B_BACK,
     B_S_FMT, B_S_DELAY, B_S_SIZE, B_S_FPS, B_S_QUAL, B_S_MIC, B_S_FLHIDE, B_S_KSHOT, B_S_KREC,
     B_G_REFRESH, B_V_PREV, B_V_NEXT, B_V_DEL, B_V_PLAY, B_V_BAR,
-    B_S_DIR, B_D_UP, B_D_NEW, B_D_OK, B_S_SCALE,
+    B_S_DIR, B_D_UP, B_D_NEW, B_D_OK, B_S_SCALE, B_S_LOG, B_L_CLEAR,
     B_ITEM = 100, B_DIR = 1000
 };
 
@@ -645,11 +647,20 @@ static int shm_open(void)
 }
 
 /* 녹화할 앱 고르기: 지금 앞에 있는 창 (이 앱·작업 표시줄·바탕 화면 빼고) */
+static HWND g_lastFg;     /* 마지막으로 앞에 있던 다른 앱 창 (떠 있는 단추를 눌러도 기억) */
+static int own_window(HWND h) { return h == g_hwnd || h == g_float || h == g_toastW; }
+static void track_fg(void)
+{
+    HWND f = GetForegroundWindow();
+    if (f && !own_window(f)) g_lastFg = f;
+}
 static DWORD pick_target(void)
 {
     HWND fg = GetForegroundWindow(), tb, desk;
+    if (!fg || own_window(fg)) fg = g_lastFg;
+    if (fg && !IsWindow(fg)) fg = NULL;
     DWORD pid = 0, me = GetCurrentProcessId(), sp = 0;
-    if (!fg || fg == g_hwnd || fg == g_float || fg == g_toastW) return 0;
+    if (!fg) return 0;
     GetWindowThreadProcessId(fg, &pid);
     if (!pid || pid == me) return 0;
     tb = FindWindowW(L"HHTaskBar", NULL);
@@ -657,7 +668,14 @@ static DWORD pick_target(void)
     if (tb) { GetWindowThreadProcessId(tb, &sp); if (sp == pid) return 0; }
     if (desk) { GetWindowThreadProcessId(desk, &sp); if (sp == pid) return 0; }
     g_tname[0] = 0;
-    GetWindowTextW(fg, g_tname, 79);
+    GetWindowTextW(fg, g_tname, 50);
+    {
+        wchar_t cls[40];
+        int n = (int)wcslen(g_tname);
+        cls[0] = 0;
+        GetClassNameW(fg, cls, 39);
+        _snwprintf(g_tname + n, 79 - n, L" [%s]", cls);
+    }
     return pid;
 }
 
@@ -702,6 +720,33 @@ static int inject(DWORD pid)
     if (km) km(oldK);
     CloseHandle(hp);
     snd_log("inject pid %lu: load %08lx, hooks %lx", pid, r1, r2);
+    {
+        typedef HANDLE (WINAPI *PSnap)(DWORD, DWORD);
+        typedef BOOL (WINAPI *PP)(HANDLE, LPPROCESSENTRY32);
+        HMODULE th = LoadLibraryW(L"toolhelp.dll");
+        PSnap sn = th ? (PSnap)GetProcAddressW(th, L"CreateToolhelp32Snapshot") : NULL;
+        PP p1 = th ? (PP)GetProcAddressW(th, L"Process32First") : NULL, p2 = th ? (PP)GetProcAddressW(th, L"Process32Next") : NULL;
+        if (sn && p1 && p2) {
+            HANDLE s = sn(TH32CS_SNAPPROCESS, 0);
+            PROCESSENTRY32 pe;
+            memset(&pe, 0, sizeof(pe)); pe.dwSize = sizeof(pe);
+            if (s != INVALID_HANDLE_VALUE) {
+                if (p1(s, &pe)) do {
+                    if (pe.th32ProcessID == pid) {
+                        char en[MAX_PATH];
+                        wchar_t lp[MAX_PATH];
+                        FILE *f;
+                        WideCharToMultiByte(CP_ACP, 0, pe.szExeFile, -1, en, MAX_PATH, NULL, NULL);
+                        _snwprintf(lp, MAX_PATH, L"%sM480Cap_sound.txt", g_exeDir);
+                        f = _wfopen(lp, L"ab");
+                        if (f) { fprintf(f, "  target exe: %s\r\n", en); fclose(f); }
+                        break;
+                    }
+                } while (p2(s, &pe));
+                CloseHandle(s);
+            }
+        }
+    }
     {
         wchar_t p[MAX_PATH];
         FILE *f;
@@ -823,6 +868,7 @@ static void app_audio_start(void)
 {
     g_injectRes = 0;
     R.outFrames = 0;
+    snd_log("record start: sound mode app, target pid %lu", R.tpid, 0, 0);
     if (!R.tpid || !shm_open()) { if (!R.tpid) snd_log("no target app (foreground is shell or this app)", 0, 0, 0); g_injectRes = -9; return; }
     g_shm->active = 0;
     g_shm->target_pid = R.tpid;
@@ -837,7 +883,10 @@ static void app_audio_stop(void)
     if (g_aath) { WaitForSingleObject(g_aath, 3000); CloseHandle(g_aath); g_aath = NULL; }
     if (g_shm) {
         g_shm->active = 0;
-        snd_log("record end: writes %lu, audio %lu ms", g_shm->writes, out_ms(), 0);
+        snd_log("record end: copied %lu, audio %lu ms, result %ld", g_shm->writes, out_ms(), (DWORD)g_injectRes);
+        snd_log("  hooked calls %lu, format %lu (%lu Hz)", g_shm->d_calls, g_shm->fmt_state, g_shm->rate);
+        snd_log("  modules %lu, exe hooks %lu, dll hooks %lu", g_shm->d_mods, g_shm->d_exe, g_shm->d_dll);
+        snd_log("  dsound %lu, sdl %lu, gapi %lu", (g_shm->d_flags & 1) != 0, (g_shm->d_flags & 2) != 0, (g_shm->d_flags & 4) != 0);
     }
 }
 
@@ -1367,6 +1416,7 @@ static LRESULT CALLBACK float_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_LBUTTONDOWN: {
         POINT p;
         p.x = (short)LOWORD(lp); p.y = (short)HIWORD(lp);
+        track_fg();
         g_fdown = g_set.fl_col ? 9 : (p.y < FPART ? 0 : p.y < FPART * 2 ? 1 : 2);
         ClientToScreen(hwnd, &p);
         g_fdownPt = p;
@@ -2042,6 +2092,7 @@ static void draw_settings(void)
     y = set_row(y, B_S_QUAL, L"화질", g_set.qual ? L"높음" : L"보통", C_LINE);
     y = set_row(y, B_S_MIC, L"녹음할 소리", g_set.mic == 2 ? L"앱 소리 (게임)" : g_set.mic == 1 ? L"마이크" : L"안 함",
                 g_set.mic ? C_OK : C_SUB);
+    y = set_row(y, B_S_LOG, L"소리 기록 보기", L"문제 확인용", C_SUB);
     y = set_row(y, B_S_FLHIDE, L"녹화하면 단추 접기", g_set.fl_hide ? L"접기 (화살표만)" : L"그대로", C_LINE);
     text(fSmall, C_ACCENT, S(14), y, W, S(20), L"단추 지정 (다시 누르면 지움)", 0); y += S(22);
     if (g_assign == 1) wcscpy(v, L"단추를 누르세요…"); else key_name(g_set.key_shot, v, 40);
@@ -2238,6 +2289,61 @@ static void draw_browse(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* 화면: 소리 기록 (문제 확인용)                                         */
+/* ------------------------------------------------------------------ */
+static wchar_t *g_logText;
+
+static void log_load(void)
+{
+    wchar_t p[MAX_PATH];
+    HANDLE h;
+    DWORD sz, got = 0, start = 0;
+    char *b;
+    free(g_logText); g_logText = NULL;
+    _snwprintf(p, MAX_PATH, L"%sM480Cap_sound.txt", g_exeDir);
+    h = CreateFileW(p, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    sz = GetFileSize(h, NULL);
+    if (sz > 6000) start = sz - 6000;   /* 끝부분만 */
+    b = (char *)malloc(6001);
+    if (b) {
+        SetFilePointer(h, (LONG)start, NULL, FILE_BEGIN);
+        ReadFile(h, b, sz - start, &got, NULL);
+        b[got] = 0;
+        g_logText = (wchar_t *)malloc((got + 1) * sizeof(wchar_t));
+        if (g_logText) MultiByteToWideChar(CP_ACP, 0, b, -1, g_logText, (int)got + 1);
+        free(b);
+    }
+    CloseHandle(h);
+}
+
+static void log_clear(void)
+{
+    wchar_t p[MAX_PATH];
+    _snwprintf(p, MAX_PATH, L"%sM480Cap_sound.txt", g_exeDir);
+    DeleteFileW(p);
+    log_load();
+}
+
+static void draw_log(void)
+{
+    int top = S(42), y, hw, x = S(10), w = W - S(20);
+    HRGN rg;
+    draw_header(L"소리 기록", L"캡처해서 보내 주세요");
+    rg = CreateRectRgn(0, top, W, H - S(44));
+    SelectClipRgn(g_dc, rg);
+    y = top - g_scroll;
+    y += para(fSmall, C_TEXT, x, y, w, g_logText && g_logText[0] ? g_logText :
+              L"기록이 없습니다. 녹음할 소리를 '앱 소리'로 두고 게임에서 녹화해 보세요.", 1);
+    g_contentH = y + g_scroll - top + S(10);
+    SelectClipRgn(g_dc, NULL);
+    DeleteObject(rg);
+    hw = (w - S(4)) / 2;
+    button(x, H - S(38), hw, S(32), B_BACK, L"← 돌아가기", C_CARD, C_TEXT);
+    button(x + hw + S(4), H - S(38), w - hw - S(4), S(32), B_L_CLEAR, L"기록 지우기", C_CARD, C_BAD);
+}
+
+/* ------------------------------------------------------------------ */
 /* 화면: 보기                                                          */
 /* ------------------------------------------------------------------ */
 static void draw_view(void)
@@ -2306,6 +2412,7 @@ static void paint(HDC hdc)
     else if (g_scr == SCR_SET) draw_settings();
     else if (g_scr == SCR_GAL) draw_gallery();
     else if (g_scr == SCR_DIR) draw_browse();
+    else if (g_scr == SCR_LOG) draw_log();
     else draw_view();
     BitBlt(hdc, 0, 0, W, H, mem, 0, 0, SRCCOPY);
     SelectObject(mem, ob);
@@ -2401,10 +2508,12 @@ static void act(int id)
     case B_QUIT: quit_app(); break;
     case B_BACK:
         if (g_scr == SCR_VIEW) go(SCR_GAL);
-        else if (g_scr == SCR_DIR) go(SCR_SET);
+        else if (g_scr == SCR_DIR || g_scr == SCR_LOG) go(SCR_SET);
         else go(SCR_MAIN);
         break;
     case B_S_DIR: go(SCR_DIR); browse_open(g_dir); break;
+    case B_S_LOG: go(SCR_LOG); log_load(); g_scroll = 1 << 20; break;   /* 끝부터 보이게 */
+    case B_L_CLEAR: log_clear(); g_scroll = 0; break;
     case B_D_UP: browse_up(); break;
     case B_D_NEW: if (g_bpath[0]) browse_new(); break;
     case B_D_OK: browse_ok(); break;
@@ -2470,7 +2579,7 @@ static void clamp_scroll(void)
     if (g_scroll < 0) g_scroll = 0;
 }
 
-static int scrollable(void) { return g_scr == SCR_SET || g_scr == SCR_GAL || g_scr == SCR_DIR; }
+static int scrollable(void) { return g_scr == SCR_SET || g_scr == SCR_GAL || g_scr == SCR_DIR || g_scr == SCR_LOG; }
 
 static void bar_seek(int x)
 {
@@ -2512,6 +2621,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case T_TOAST: hide_toast(); break;
         case T_PLAY: play_tick(); break;
         case T_RECGO: KillTimer(hwnd, T_RECGO); rec_begin(); break;
+        case T_FG: track_fg(); break;
         case T_SIP: KillTimer(hwnd, T_SIP); if (GetForegroundWindow() == hwnd) sip_button(1); break;
         case T_LONG:
             KillTimer(hwnd, T_LONG);
@@ -2707,6 +2817,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int show)
 
     scan_files();
     keys_reg();
+    SetTimer(g_hwnd, T_FG, 400, NULL);
 #ifdef PREVIEW_SCR
     if (PREVIEW_SCR == 1) g_scr = SCR_SET;
     if (PREVIEW_SCR == 2) g_scr = SCR_GAL;

@@ -141,6 +141,7 @@ static MMRESULT WINAPI my_open(LPHWAVEOUT ph, UINT dev, LPCWAVEFORMATEX f, DWORD
 static MMRESULT WINAPI my_write(HWAVEOUT h, LPWAVEHDR wh, UINT cb)
 {
     if (!ensure()) return MMSYSERR_ERROR;
+    if (g_shm) g_shm->d_calls++;
     if (g_shm && wh && wh->lpData && wh->dwBufferLength) {
         EnterCriticalSection(&g_cs);
         if (!g_hwo) { g_hwo = h; g_written = 0; g_t0 = 0; g_fmtKnown = 0; }
@@ -276,6 +277,8 @@ __declspec(dllexport) DWORD HookInit(DWORD pid)
     }
     g_patched = patch_module(exeBase);
     if (!g_patched) g_patched = patch_module((BYTE *)0x10000);   /* 지금 자리 기준 주소 */
+    g_shm->d_exe = (DWORD)g_patched;
+    g_shm->d_mods = 0; g_shm->d_flags = 0; g_shm->d_dll = 0;
     /* 앱 폴더의 DLL (SDL.dll 같은 것) */
     if (pSnap && pM1 && pM2) {
         HANDLE s = pSnap(TH32CS_SNAPMODULE, pid);
@@ -285,8 +288,19 @@ __declspec(dllexport) DWORD HookInit(DWORD pid)
             memset(&me, 0, sizeof(me));
             me.dwSize = sizeof(me);
             if (pM1(s, &me)) do {
+                int k;
+                WCHAR low[MAX_PATH];
+                g_shm->d_mods++;
+                for (k = 0; me.szModule[k] && k < MAX_PATH - 1; k++)
+                    low[k] = (me.szModule[k] >= 'A' && me.szModule[k] <= 'Z') ? me.szModule[k] + 32 : me.szModule[k];
+                low[k] = 0;
+                if (wcsstr(low, L"dsound")) g_shm->d_flags |= 1;
+                if (wcsstr(low, L"sdl")) g_shm->d_flags |= 2;
+                if (!wcsncmp(low, L"gx", 2)) g_shm->d_flags |= 4;
                 if (me.hModule == self || starts_with_windows(me.szExePath) || !me.szExePath[0]) continue;
-                g_patched += patch_module(me.modBaseAddr);
+                k = patch_module(me.modBaseAddr);
+                g_patched += k;
+                g_shm->d_dll += (DWORD)k;
             } while (pM2(s, &me));
             if (pCl) pCl(s); else CloseHandle(s);
         }

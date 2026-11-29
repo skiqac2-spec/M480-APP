@@ -13,7 +13,11 @@ typedef struct {
     volatile DWORD queued;        /* 앱이 미리 쌓아 둔 바이트 (지연) */
     volatile DWORD writes;        /* 복사한 횟수 (확인용) */
     volatile DWORD hooked;        /* 연결된 앱 수 (확인용) */
-    DWORD pad[5];
+    volatile DWORD d_mods;        /* 확인용: 살펴본 모듈 수 */
+    volatile DWORD d_flags;       /* 1 dsound, 2 SDL, 4 gx(GAPI) 이 불려 있음 */
+    volatile DWORD d_exe;         /* exe 에서 바꾼 함수 수 */
+    volatile DWORD d_dll;         /* DLL 에서 바꾼 함수 수 */
+    volatile DWORD d_calls;       /* 바꾼 waveOutWrite 가 불린 횟수 (녹화 아닐 때도) */
     char data[CAP_RING];
 } CapShm;
 #endif
