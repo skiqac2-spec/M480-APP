@@ -2427,6 +2427,8 @@ LOCALVAR WAVEHDR whdr[kSoundBuffers];
 LOCALVAR tpSoundSamp m480_sndSrc[kSoundBuffers];
 LOCALVAR si4b *m480_sndOut = NULL;
 LOCALVAR ui5r m480_sndPos = 0; /* 16.16 position into the source */
+LOCALVAR int m480_sndX = 0;
+LOCALVAR int m480_sndY = 0;
 
 LOCALFUNC MMRESULT M480_WaveWrite(WAVEHDR *pwh)
 {
@@ -2440,10 +2442,23 @@ LOCALFUNC MMRESULT M480_WaveWrite(WAVEHDR *pwh)
 
 	while ((pos < end) && (n < M480_SndMaxFrames)) {
 #if 3 == kLn2SoundSampSz
-		si4b v = (si4b)(((int)src[pos >> 16] - 128) << 8);
+		int x = ((int)src[pos >> 16] - 128) << 8;
 #else
-		si4b v = (si4b)(((ui4b *)src)[pos >> 16] - 0x8000);
+		int x = (int)((ui4b *)src)[pos >> 16] - 0x8000;
 #endif
+		int y;
+		si4b v;
+
+		/* remove the DC offset of the Mac sound, then make it louder */
+		m480_sndY = (x - m480_sndX) + ((m480_sndY * 4064) >> 12);
+		m480_sndX = x;
+		y = m480_sndY * 3;
+		if (y > 32767) {
+			y = 32767;
+		} else if (y < -32768) {
+			y = -32768;
+		}
+		v = (si4b)y;
 		d[0] = v;
 		d[1] = v;
 		d += 2;
