@@ -244,6 +244,73 @@ static void draw_list(const wch *title, struct item *it, int n, int sel, int scr
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 /* returns the activated row, or -1 for back */
+/* ---- translucent scroll buttons ---------------------------------------------------
+ * Same as M480Web / M480Tube / M480Music: fixed up/down buttons at the lower right of the
+ * list.  Holding one scrolls, faster the longer it is held; a short tap glides about a
+ * third of the screen. */
+#define SB_BS  38
+#define SB_GAP 6
+
+static void sb_rects(int *x, int *yup, int *ydn)
+{
+    *x = SCR_W - SB_BS - SB_GAP - 4;
+    *ydn = SCR_H - FOOT_H - SB_BS - SB_GAP;
+    *yup = *ydn - SB_BS - SB_GAP;
+}
+
+static void blend_px(int x0, int y0, int x1, int y1, uint16_t c, int a)   /* a/256 of colour c */
+{
+    int x, y, cr = c >> 11, cg = (c >> 5) & 63, cb = c & 31;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > SCR_W) x1 = SCR_W;
+    if (y1 > SCR_H) y1 = SCR_H;
+    for (y = y0; y < y1; y++) {
+        uint16_t *p = g_fb + y * SCR_W;
+        for (x = x0; x < x1; x++) {
+            unsigned v = p[x];
+            int r = v >> 11, g = (v >> 5) & 63, b = v & 31;
+            r += ((cr - r) * a) >> 8;
+            g += ((cg - g) * a) >> 8;
+            b += ((cb - b) * a) >> 8;
+            p[x] = (uint16_t)((r << 11) | (g << 5) | b);
+        }
+    }
+}
+
+static void sb_draw1(int x, int y, int up, int pressed, int enabled)
+{
+    int cx = x + SB_BS / 2, cy = y + SB_BS / 2, rad = 6, i, k;
+    uint16_t bg = pressed ? 0xFB8A /* coral */ : 0xFFFF, ac = enabled ? 0xFFFF : 0x8410;
+    int a = pressed ? 190 : 52;
+    for (i = 0; i < SB_BS; i++) {                 /* rounded corners: trim each line's ends */
+        int d = 0, inset = 0;
+        if (i < rad) d = rad - i;
+        else if (i >= SB_BS - rad) d = i - (SB_BS - rad) + 1;
+        if (d > 0) {
+            int q = 0;
+            while ((q + 1) * (q + 1) <= rad * rad - (d - 1) * (d - 1)) q++;
+            inset = rad - q;
+        }
+        blend_px(x + inset, y + i, x + SB_BS - inset, y + i + 1, bg, a);
+    }
+    for (k = 0; k < 9; k++) {                     /* arrow */
+        int yy = up ? cy - 5 + k : cy + 4 - k;
+        blend_px(cx - k, yy, cx + k + 1, yy + 1, ac, enabled ? 235 : 140);
+    }
+}
+
+static int sb_hit(int px, int py)                 /* 1 up, 2 down, 0 none (a little margin) */
+{
+    int x, yu, yd;
+    sb_rects(&x, &yu, &yd);
+    if (px < x - 4 || px >= x + SB_BS + 4) return 0;
+    if (py >= yu - 3 && py < yu + SB_BS + 3) return 1;
+    if (py >= yd - 3 && py < yd + SB_BS + 3) return 2;
+    return 0;
+}
+
+/* returns the activated row, or -1 for back */
 static int ui_list(const wch *title, struct item *it, int n, int *psel,
                    const wch *back, const wch *hint)
 {
@@ -251,22 +318,46 @@ static int ui_list(const wch *title, struct item *it, int n, int *psel,
     int sel = psel ? clampi(*psel, 0, n > 0 ? n - 1 : 0) : 0;
     int maxs = n * ROW_H - LIST_H;
     int scroll, dirty = 1, down = 0, down_y = 0, down_scroll = 0, drag = 0, foot = 0;
-    int result = -2;
+    int result = -2, sb = 0, glide = 0;           /* sb: held scroll button; glide: px per tick (signed) */
+    unsigned sbt0 = 0, last_tick = 0;
 
     if (maxs < 0) maxs = 0;
     scroll = 0;                                   /* scroll only as far as needed to show the selection */
     if (sel * ROW_H + ROW_H > LIST_H) scroll = clampi(sel * ROW_H + ROW_H - LIST_H, 0, maxs);
 
     while (result == -2 && !want_quit) {
+        if ((sb || glide) && plat_ticks() - last_tick >= 25) {   /* scroll button animation */
+            int ns = scroll;
+            last_tick = plat_ticks();
+            if (sb) {
+                int ms = (int)(plat_ticks() - sbt0), step = 3 + ms / 45;
+                if (step > 26) step = 26;
+                ns += sb == 1 ? -step : step;
+            } else {
+                ns += glide;
+                glide = glide * 85 / 100;
+                if (glide > -1 && glide < 1) glide = 0;
+            }
+            ns = clampi(ns, 0, maxs);
+            if (ns == 0 || ns == maxs) glide = 0;
+            if (ns != scroll) { scroll = ns; dirty = 1; }
+        }
         if (dirty) {
             draw_list(title, it, n, sel, scroll, back, hint, foot);
+            if (maxs > 0) {
+                int x, yu, yd;
+                sb_rects(&x, &yu, &yd);
+                sb_draw1(x, yu, 1, sb == 1, scroll > 0);
+                sb_draw1(x, yd, 0, sb == 2, scroll < maxs);
+            }
             present_all();
             dirty = 0;
         }
-        if (!plat_poll(&ev)) { plat_wait_event(200); continue; }
+        if (!plat_poll(&ev)) { plat_wait_event((sb || glide) ? 25 : 200); continue; }
         switch (ev.type) {
         case EV_QUIT: want_quit = 1; break;
         case EV_KEYDOWN:
+            glide = 0;
             if (ev.key == K_UP && n) { sel = (sel + n - 1) % n; }
             else if (ev.key == K_DOWN && n) { sel = (sel + 1) % n; }
             else if (ev.key == K_LEFT && n) { sel = clampi(sel - 5, 0, n - 1); }
@@ -280,6 +371,14 @@ static int ui_list(const wch *title, struct item *it, int n, int *psel,
             dirty = 1;
             break;
         case EV_TDOWN:
+            glide = 0;
+            if (maxs > 0 && (sb = sb_hit(ev.x, ev.y)) != 0) {
+                int step = 3;
+                sbt0 = last_tick = plat_ticks();
+                scroll = clampi(scroll + (sb == 1 ? -step : step), 0, maxs);
+                dirty = 1;
+                break;
+            }
             down = 1; drag = 0; down_y = ev.y; down_scroll = scroll;
             if (ev.y >= SCR_H - FOOT_H) { if (ev.x < 124 && back) { foot = 1; dirty = 1; } }
             else if (ev.y >= LIST_Y) {
@@ -288,6 +387,7 @@ static int ui_list(const wch *title, struct item *it, int n, int *psel,
             }
             break;
         case EV_TMOVE:
+            if (sb) break;
             if (!down || foot || down_y < LIST_Y || down_y >= SCR_H - FOOT_H) break;
             if (!drag && abs(ev.y - down_y) > 10) drag = 1;
             if (drag) {
@@ -296,6 +396,12 @@ static int ui_list(const wch *title, struct item *it, int n, int *psel,
             }
             break;
         case EV_TUP:
+            if (sb) {                              /* short tap: glide about a third of the list */
+                if (plat_ticks() - sbt0 < 220) glide = (sb == 1 ? -1 : 1) * (LIST_H / 3) * 15 / 100;
+                sb = 0; dirty = 1;
+                last_tick = plat_ticks();
+                break;
+            }
             if (!down) break;
             down = 0;
             if (foot) {
