@@ -26,7 +26,7 @@ AbyssPaladin/README.txt	-	사용 설명서 (넣는 법·조작·패스워드)
 M480Batt/M480Batt.cab	-	설치 파일 - 누르면 설치 (설치 후 [자동 켜짐] 권장)
 M480Batt/M480Batt.exe	-	설치 없이 쓰는 실행 파일
 M480Batt/README.txt	-	사용 설명서 (판정 결과 뜻)
-@M480Home	M480 홈 1.6 (폴더로 앱 정리, 반투명·블럭 색)	2026-11-29 홈 화면 폴더
+@M480Home	M480 홈 1.7 (위젯: 음악·배터리·시계·메모리·저장 공간, 머리 한 줄)	2026-11-30 위젯
 M480Home/M480Home.cab	-	설치 파일 - 누르면 설치 (켤 때 자동 시작)
 M480Home/M480Home.exe	-	설치 없이 쓰는 실행 파일
 M480Home/README.txt	-	사용 설명서
@@ -56,7 +56,7 @@ AbyssLabyrinth/Abyss_WM61.exe	-	게임 실행 파일
 ../AbyssLabyrinth/data/abyss_hero.dat	-	주인공 장비별 그래픽 17MB (exe와 같은 폴더)	AbyssLabyrinth/abyss_hero.dat
 ../AbyssLabyrinth/data/abyss_snd.dat	-	음악·효과음 8MB (exe와 같은 폴더)	AbyssLabyrinth/abyss_snd.dat
 ../AbyssLabyrinth/README.txt	-	게임 설명서	AbyssLabyrinth/README.txt
-@M480Music	M480 뮤직 2.5 (반투명 스크롤 버튼)	2026-11-29
+@M480Music	M480 뮤직 2.6 (M480 홈 음악 위젯으로 조작)	2026-11-30
 M480Music/M480Music.cab	-	설치 파일 - 누르면 설치
 M480Music/M480Music.exe	-	설치 없이 쓰는 실행 파일
 M480Music/README.txt	-	사용 설명서
