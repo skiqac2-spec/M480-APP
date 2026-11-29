@@ -38,7 +38,7 @@
 
 #define APP_CLASS L"M480HomeWnd"
 #define APP_TITLE L"M480 홈"
-#define APP_VER   L"2.0"
+#define APP_VER   L"2.1"
 
 #ifndef VK_OFF
 #define VK_OFF 0xDF
@@ -113,14 +113,15 @@ static int g_runN;
 /* 설정 */
 static struct {
     int replaceToday;   /* 오늘 화면 대신 쓰기 */
-    int grid;           /* 0: 3x3 보통, 1: 4x3 많이, 2: 3x2 크게 */
+    int grid;           /* 0: 3x3, 1: 4x3, 2: 3x2 크게, 3: 4x4 (기본) */
     int clock24;
     int wallType;       /* 0 없음, 1..: 기본 배경, WALL_PHOTO: 사진 */
     int wallDim;        /* 0 그대로, 1 조금, 2 많이 어둡게 */
     wchar_t wallPath[MAX_PATH];
     int addPos;         /* '앱 추가' 칸 자리 (-1: 첫 빈칸) */
     int opacity;        /* 0 불투명 .. 4 거의 투명 */
-} g_set = { 1, 0, 1, 1, 1, L"", -1, 2 };
+} g_set = { 1, 3, 1, 1, 1, L"", -1, 2 };
+static int g_grid44;        /* 설정 파일이 4×4 바뀐 뒤(2.1) 것인지 */
 #define LIFT_ADD 999        /* g_lift 값: '앱 추가' 칸을 들어 올림 */
 #define WALL_PHOTO 100
 
@@ -621,8 +622,8 @@ static void fav_remove(int i)
 /* 아이콘 크기(칸 수)를 바꿀 때: 같은 페이지·줄·칸 자리는 그대로, 새 칸 밖으로 나간 것만 빈칸으로 */
 static void regrid(int oldGrid, int newGrid)
 {
-    static const int gc[3] = { 3, 4, 3 }, gr[3] = { 3, 3, 2 };
-    int oc = gc[oldGrid % 3], orr = gr[oldGrid % 3], nc = gc[newGrid % 3], nr = gr[newGrid % 3];
+    static const int gc[4] = { 3, 4, 3, 4 }, gr[4] = { 3, 3, 2, 4 };
+    int oc = gc[oldGrid % 4], orr = gr[oldGrid % 4], nc = gc[newGrid % 4], nr = gr[newGrid % 4];
     int i, lost[MAX_FAV], nl = 0;
     for (i = 0; i < g_favN; i++) {
         int pg = g_fav[i].pos / (oc * orr), cell = g_fav[i].pos % (oc * orr), r = cell / oc, c = cell % oc;
@@ -796,7 +797,7 @@ static void save_settings(void)
     for (i = -1; i < g_favN; i++) {
         if (i < 0)
             _snwprintf(line, sizeof(line) / sizeof(wchar_t),
-                       L"today=%d\r\ngrid=%d\r\nclock24=%d\r\nwall=%d\r\nwalldim=%d\r\nwallpath=%s\r\naddpos=%d\r\nopacity=%d\r\nfavinit=2\r\n",
+                       L"grid44=1\r\ntoday=%d\r\ngrid=%d\r\nclock24=%d\r\nwall=%d\r\nwalldim=%d\r\nwallpath=%s\r\naddpos=%d\r\nopacity=%d\r\nfavinit=2\r\n",
                        g_set.replaceToday, g_set.grid, g_set.clock24, g_set.wallType, g_set.wallDim, g_set.wallPath, g_set.addPos, g_set.opacity);
         else
             _snwprintf(line, sizeof(line) / sizeof(wchar_t), L"fav=%d\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\r\n", g_fav[i].pos, g_fav[i].path, g_fav[i].key, g_fav[i].name,
@@ -833,7 +834,8 @@ static int load_settings(void)
         if (nl) *nl++ = 0;
         if (wcslen(line) && line[wcslen(line) - 1] == L'\r') line[wcslen(line) - 1] = 0;
         if (!wcsncmp(line, L"today=", 6)) g_set.replaceToday = (int)wcstol(line + 6, NULL, 10);
-        else if (!wcsncmp(line, L"grid=", 5)) g_set.grid = (int)wcstol(line + 5, NULL, 10) % 3;
+        else if (!wcsncmp(line, L"grid=", 5)) g_set.grid = (int)wcstol(line + 5, NULL, 10) % 4;
+        else if (!wcsncmp(line, L"grid44=", 7)) g_grid44 = 1;
         else if (!wcsncmp(line, L"clock24=", 8)) g_set.clock24 = (int)wcstol(line + 8, NULL, 10);
         else if (!wcsncmp(line, L"opacity=", 8)) g_set.opacity = (int)wcstol(line + 8, NULL, 10) % 5;
         else if (!wcsncmp(line, L"addpos=", 7)) g_set.addPos = (int)wcstol(line + 7, NULL, 10);
@@ -1767,9 +1769,9 @@ static void draw_app_badge(App *a, int x, int y, int sz) { draw_app_badge_a(a, x
 
 static void grid_dims(int *cols, int *rows)
 {
-    static const int gc[3] = { 3, 4, 3 }, gr[3] = { 3, 3, 2 };
-    *cols = gc[g_set.grid % 3];
-    *rows = gr[g_set.grid % 3];
+    static const int gc[4] = { 3, 4, 3, 4 }, gr[4] = { 3, 3, 2, 4 };   /* 3: 4×4 (아래 단추 줄이 없어져서 기본) */
+    *cols = gc[g_set.grid % 4];
+    *rows = gr[g_set.grid % 4];
 }
 static int home_pages(void)
 {
@@ -1881,7 +1883,7 @@ static void paint_nav(void)
 
 static void tile_label(int x, int y, int w, const wchar_t *name, COLORREF c)
 {
-    text(g_set.grid == 1 ? fSmall : fBold, c, x, y, w, S(16), name, 1);
+    text(g_set.grid == 1 || g_set.grid == 3 ? fSmall : fBold, c, x, y, w, S(16), name, 1);
 }
 
 /* ------------------------------------------------------------------ */
@@ -3070,7 +3072,7 @@ static void paint_settings(void)
 {
     int i, y = LIST_TOP - g_scroll[SCR_SET] + S(6);
     int y0 = LIST_TOP - g_scroll[SCR_SET];
-    static const wchar_t *gridName[3] = { L"보통 (3×3)", L"작게 (4×3)", L"크게 (3×2)" };
+    static const wchar_t *gridName[4] = { L"보통 (3×3)", L"작게 (4×3)", L"크게 (3×2)", L"4×4" };
     list_clip(1);
     for (i = 0; i < O_N; i++) {
         int h = (i == O_VOL) ? S(60) : ROW_H;
@@ -3106,7 +3108,7 @@ static void paint_settings(void)
             case O_OFF:   lab = L"화면 끄기 (잠자기)"; break;
             case O_TODAY: lab = L"오늘 화면 대신 M480 홈"; sw = g_set.replaceToday; break;
             case O_AUTO:  lab = L"켤 때 자동으로 시작"; sw = autostart_on(); break;
-            case O_GRID:  lab = L"아이콘 크기"; val = gridName[g_set.grid % 3]; break;
+            case O_GRID:  lab = L"아이콘 크기"; val = gridName[g_set.grid % 4]; break;
             case O_WALL:  lab = L"배경화면"; val = g_set.wallType == WALL_PHOTO ? base_name(g_set.wallPath) :
                                  (g_set.wallType >= 0 && g_set.wallType < N_PRESET) ? PRESET[g_set.wallType].name : L"없음"; break;
             case O_ALPHA: lab = L"아이콘·단추 투명도"; val = OPA_NAME[g_set.opacity % 5]; break;
@@ -3734,7 +3736,7 @@ static void option_do(int i)
     case O_AUTO: autostart_set(!autostart_on()); break;
     case O_GRID: {
         int og = g_set.grid;
-        g_set.grid = (g_set.grid + 1) % 3;
+        g_set.grid = (g_set.grid + 1) % 4;
         regrid(og, g_set.grid);
         g_page = 0;
         save_settings();
@@ -4511,6 +4513,12 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int show)
         fav_defaults();
         save_settings();
         if (!autostart_on()) autostart_set(1);
+    } else if (!g_grid44) {
+        /* 2.1: 아래 단추 줄이 없어졌으니 한 번만 4×4로 바꿈 (같은 페이지·줄·칸 자리 유지) */
+        int old = g_set.grid;
+        g_set.grid = 3;
+        if (old != 3) regrid(old, 3);
+        save_settings();
     }
     read_status();
     read_volume();
