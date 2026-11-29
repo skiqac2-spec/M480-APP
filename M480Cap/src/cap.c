@@ -25,7 +25,7 @@
 #define FLOAT_CLASS L"M480CapFloat"
 #define TOAST_CLASS L"M480CapToast"
 #define APP_TITLE   L"캡처·녹화"
-#define APP_VER     L"1.2"
+#define APP_VER     L"1.3"
 
 #define WM_SHOWME   (WM_APP + 1)
 #define WM_RECDONE  (WM_APP + 2)
@@ -1896,56 +1896,85 @@ static void big_button(int x, int y, int w, int h, int id, int kind, const wchar
         ring(cx, cy, S(15), S(2), C_TEXT, pressed(id, bg));
         circle(cx, cy, S(9), C_REC);
     } else rrect(cx - S(10), cy - S(10), S(20), S(20), S(3), C_TEXT);
-    text(fHead, C_TEXT, x + S(66), y + S(8), w - S(74), h / 2 - S(6), t1, 0);
-    text(fSmall, kind == 2 ? C_TEXT : C_SUB, x + S(66), y + h / 2, w - S(74), h / 2 - S(8), t2, 0);
+    text(fHead, C_TEXT, x + S(62), y + S(8), w - S(68), h / 2 - S(6), t1, 0);
+    text(fSmall, kind == 2 ? C_TEXT : C_SUB, x + S(62), y + h / 2, w - S(68), h / 2 - S(8), t2, 0);
+    hit_add(x, y, w, h, id);
+}
+
+/* 작은 단추 (제목 + 작은 글) */
+static void tile(int x, int y, int w, int h, int id, const wchar_t *t1, const wchar_t *t2, COLORREF c2)
+{
+    rrect(x, y, w, h, S(10), pressed(id, C_CARD));
+    if (t2) {
+        text(fBold, C_TEXT, x + S(8), y + S(3), w - S(14), h / 2, t1, 0);
+        text(fSmall, c2, x + S(8), y + h / 2, w - S(14), h / 2 - S(3), t2, 0);
+    } else text(fBold, C_TEXT, x, y, w, h, t1, 1);
     hit_add(x, y, w, h, id);
 }
 
 static void draw_main(void)
 {
-    wchar_t s1[120], s2[120], fs[24];
-    int x = S(10), w = W - S(20), y, bh = S(68), hw;
+    wchar_t s1[120], s2[120], s3[120], fs[24], cnt[20];
+    int x = S(10), w = W - S(20), y, hw, bottom = H - S(40);
+    /* 세로가 짧은 화면(가로 화면 등)은 단추를 옆으로 나란히 */
+    int compact = H < S(330);
+    int bh = compact ? S(62) : S(68);
     draw_header(APP_TITLE, L"M480Cap " APP_VER);
-    y = S(44);
-    _snwprintf(s2, 120, L"바로 찍기 · %s", g_set.fmt ? L"JPG" : L"PNG");
-    if (DELAYS[g_set.delay]) _snwprintf(s2, 120, L"%d초 뒤 찍기 · %s", DELAYS[g_set.delay], g_set.fmt ? L"JPG" : L"PNG");
-    big_button(x, y, w, bh, B_SHOT, 0, L"화면 캡처", s2, C_CARD);
-    y += bh + S(8);
+    y = S(42);
+    if (DELAYS[g_set.delay]) _snwprintf(s2, 120, L"%d초 뒤 · %s", DELAYS[g_set.delay], g_set.fmt ? L"JPG" : L"PNG");
+    else _snwprintf(s2, 120, L"바로 찍기 · %s", g_set.fmt ? L"JPG" : L"PNG");
     if (R.on) {
         wchar_t t[20], sz[20];
         time_text(t, 20, R.elapsed);
         size_text(sz, 20, R.bytes);
-        _snwprintf(s1, 120, L"녹화 끝내기  %s", t);
-        _snwprintf(s2, 120, L"장면 %lu장 · %s%s", (unsigned long)R.shots, sz, R.mic == 1 ? L" · 마이크" : R.mic == 2 ? L" · 앱 소리" : L"");
-        big_button(x, y, w, bh, B_REC, 2, s1, s2, C_REC);
+        _snwprintf(s1, 120, L"녹화 끝내기 %s", t);
+        _snwprintf(s3, 120, L"%lu장 · %s%s", (unsigned long)R.shots, sz,
+                   R.mic == 1 ? L" · 마이크" : R.mic == 2 ? L" · 앱 소리" : L"");
     } else {
-        _snwprintf(s2, 120, L"%s · 초당 %d장%s", g_set.size ? L"원본 크기" : L"절반 크기", FPSS[g_set.fps],
-                   g_set.mic == 1 ? L" · 마이크 소리" : g_set.mic == 2 ? L" · 앱 소리" : L"");
-        big_button(x, y, w, bh, B_REC, 1, L"화면 녹화", s2, C_CARD);
+        wcscpy(s1, L"화면 녹화");
+        _snwprintf(s3, 120, L"%s · 초당 %d장%s", g_set.size ? L"원본" : L"절반", FPSS[g_set.fps],
+                   g_set.mic == 1 ? L" · 마이크" : g_set.mic == 2 ? L" · 앱 소리" : L"");
     }
-    y += bh + S(10);
-    hw = (w - S(8)) / 2;
-    rrect(x, y, hw, S(44), S(10), pressed(B_FLOAT, C_CARD));
-    text(fBold, C_TEXT, x + S(10), y + S(3), hw - S(20), S(20), L"떠 있는 단추", 0);
-    text(fSmall, g_set.fl_on ? C_OK : C_DIM, x + S(10), y + S(21), hw - S(20), S(18), g_set.fl_on ? L"켜짐" : L"꺼짐", 0);
-    hit_add(x, y, hw, S(44), B_FLOAT);
-    rrect(x + hw + S(8), y, w - hw - S(8), S(44), S(10), pressed(B_GAL, C_CARD));
-    text(fBold, C_TEXT, x + hw + S(18), y + S(3), w - hw - S(28), S(20), L"갤러리", 0);
-    _snwprintf(s1, 120, L"%d개", g_nfiles);
-    text(fSmall, C_SUB, x + hw + S(18), y + S(21), w - hw - S(28), S(18), s1, 0);
-    hit_add(x + hw + S(8), y, w - hw - S(8), S(44), B_GAL);
-    y += S(52);
-    button(x, y, w, S(36), B_SET, L"설정", C_CARD, C_TEXT);
-    y += S(46);
-    free_space_text(fs, 24);
-    _snwprintf(s1, 120, L"저장 위치: %s\n남은 공간: %s", g_dir, fs);
-    y += para(fSmall, C_SUB, x + S(4), y, w - S(8), s1, 1) + S(6);
-    {
-        wchar_t k1[30], k2[30];
-        key_name(g_set.key_shot, k1, 30);
-        key_name(g_set.key_rec, k2, 30);
-        _snwprintf(s1, 120, L"캡처 키: %s · 녹화 키: %s", k1, k2);
-        para(fSmall, C_DIM, x + S(4), y, w - S(8), s1, 1);
+    _snwprintf(cnt, 20, L"%d개", g_nfiles);
+    if (compact) {
+        /* 제목 줄 오른쪽에 숨기기·종료, 아래 줄 없음 */
+        int bw2 = S(52);
+        fill(0, 0, W, S(40), C_BG);
+        text(fHead, C_TEXT, x + S(2), S(4), w - bw2 * 2 - S(10), S(32), APP_TITLE, 0);
+        button(W - S(10) - bw2 * 2 - S(4), S(6), bw2, S(28), B_HIDE, L"숨기기", C_CARD, C_TEXT);
+        button(W - S(10) - bw2, S(6), bw2, S(28), B_QUIT, L"종료", C_CARD, C_SUB);
+        y = S(40);
+        bh = (H - y - S(44) - S(16)) / 2;
+        if (bh > S(62)) bh = S(62);
+        if (bh < S(40)) bh = S(40);
+        big_button(x, y, w, bh, B_SHOT, 0, L"화면 캡처", s2, C_CARD);
+        y += bh + S(6);
+        big_button(x, y, w, bh, B_REC, R.on ? 2 : 1, s1, s3, R.on ? C_REC : C_CARD);
+        y += bh + S(8);
+        hw = (w - S(12)) / 3;
+        tile(x, y, hw, S(44), B_FLOAT, L"단추", g_set.fl_on ? L"켜짐" : L"꺼짐", g_set.fl_on ? C_OK : C_DIM);
+        tile(x + hw + S(6), y, hw, S(44), B_GAL, L"갤러리", cnt, C_SUB);
+        tile(x + (hw + S(6)) * 2, y, w - (hw + S(6)) * 2, S(44), B_SET, L"설정", L"저장 폴더", C_SUB);
+        y += S(50);
+        if (y + S(16) <= H - S(2)) {
+            _snwprintf(s1, 120, L"저장: %s", g_dir);
+            text(fSmall, C_SUB, x + S(4), y, w - S(8), S(16), s1, 0);
+        }
+        return;
+    } else {
+        big_button(x, y, w, bh, B_SHOT, 0, L"화면 캡처", s2, C_CARD);
+        y += bh + S(8);
+        big_button(x, y, w, bh, B_REC, R.on ? 2 : 1, s1, s3, R.on ? C_REC : C_CARD);
+        y += bh + S(10);
+        hw = (w - S(8)) / 2;
+        tile(x, y, hw, S(44), B_FLOAT, L"떠 있는 단추", g_set.fl_on ? L"켜짐" : L"꺼짐", g_set.fl_on ? C_OK : C_DIM);
+        tile(x + hw + S(8), y, w - hw - S(8), S(44), B_GAL, L"갤러리", cnt, C_SUB);
+        y += S(52);
+        tile(x, y, w, S(40), B_SET, L"설정 (저장 폴더·소리·단추)", NULL, C_SUB);
+        y += S(48);
+        free_space_text(fs, 24);
+        _snwprintf(s1, 120, L"저장 위치: %s\n남은 공간: %s", g_dir, fs);
+        if (y + S(30) < bottom) para(fSmall, C_SUB, x + S(4), y, w - S(8), s1, 1);
     }
     hw = (w - S(4)) / 2;
     button(x, H - S(38), hw, S(32), B_HIDE, L"숨기기", C_CARD, C_TEXT);
