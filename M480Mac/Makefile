@@ -8,7 +8,7 @@ STRIP   := $(CROSS)strip
 ARCHF   := -march=armv5te -mtune=xscale
 CEDEFS  := -D_WIN32_WCE=0x0502 -DUNICODE -D_UNICODE
 CFLAGS  := $(ARCHF) $(CEDEFS) -O2 -fomit-frame-pointer -Wall -Wno-unused -Wno-pointer-sign \
-           -finput-charset=UTF-8 -Icfg -Isrc
+           -finput-charset=UTF-8 -DM480_CURSOR_HOOK -Icfg -Isrc
 
 SRCS := MINEM68K OSGLUWIN GLOBGLUE M68KITAB VIAEMDEV VIA2EMDV IWMEMDEV SCCEMDEV RTCEMDEV \
         ROMEMDEV SCSIEMDV SONYEMDV SCRNEMDV VIDEMDEV MOUSEMDV ADBEMDEV ASCEMDEV PROGMAIN

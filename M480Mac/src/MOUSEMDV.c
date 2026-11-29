@@ -113,8 +113,43 @@ GLOBALPROC Mouse_Update(void)
 #endif
 }
 
+#ifdef M480_CURSOR_HOOK
+/*
+	SCH-M480: the phone draws its own pointer for the optical pad and it
+	can not be hidden, so the Mac pointer is hidden instead: CrsrState
+	(0x08D0) is kept far below zero, the Mac then never draws its cursor
+	(HideCursor/ShowCursor pairs of programs stay balanced around it).
+*/
+extern blnr M480HideMacCursor;
+LOCALVAR blnr M480MacCursorHidden = falseblnr;
+
+LOCALPROC M480_CursorHook(void)
+{
+	si4b st = (si4b)(si5b)(si4b)get_ram_word(0x08D0);
+
+	if (M480HideMacCursor) {
+		if (st > -500) {
+			put_ram_word(0x08D0, (ui4r)(st - 1000));
+			put_ram_byte(0x08CE, 0xFF); /* redraw = erase now */
+		}
+		M480MacCursorHidden = trueblnr;
+	} else if (M480MacCursorHidden) {
+		if (st <= -500) {
+			put_ram_word(0x08D0, (ui4r)(st + 1000));
+			put_ram_byte(0x08CE, 0xFF);
+		}
+		M480MacCursorHidden = falseblnr;
+	}
+}
+#endif
+
 GLOBALPROC Mouse_EndTickNotify(void)
 {
+#ifdef M480_CURSOR_HOOK
+	if (Mouse_Enabled()) {
+		M480_CursorHook();
+	}
+#endif
 	if (Mouse_Enabled()) {
 		/* tell platform specific code where the mouse went */
 		CurMouseV = get_ram_word(0x082C);

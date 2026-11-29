@@ -86,6 +86,9 @@ LOCALVAR ui5b m480_cnt4[256];
 
 LOCALVAR blnr m480_zoom = falseblnr;
 
+/* read by MOUSEMDV.c: hide the Mac pointer (the phone shows its own) */
+GLOBALVAR blnr M480HideMacCursor = falseblnr;
+
 LOCALVAR POINT m480_lastCur = {-10000, -10000};
 LOCALVAR POINT m480_ourCur = {-10000, -10000};
 
@@ -1270,6 +1273,8 @@ LOCALPROC M480_Tick(void)
 			&& (pt.x >= 0) && (pt.y >= 0))
 		{
 			M480_DiagAdd(TEXT("CUR %d,%d"), pt.x, pt.y, 0);
+			/* the phone's pointer is in use: show only that one */
+			M480HideMacCursor = trueblnr;
 			m480_hoverSeen = trueblnr;
 			m480_lastHover = GetTickCount();
 			M480_MacMouse(pt.x, pt.y);
