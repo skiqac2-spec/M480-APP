@@ -2414,6 +2414,54 @@ LOCALPROC FillWithSilence(tpSoundSamp p, int n, trSoundSamp v)
 LOCALVAR HWAVEOUT hWaveOut = NULL;
 LOCALVAR WAVEHDR whdr[kSoundBuffers];
 
+#if M480UI
+/*
+	SCH-M480: the audio driver does not take 8 bit mono 22255 Hz
+	(other M480 apps found it refuses 22 kHz), so every block is
+	converted to 16 bit stereo 44100 Hz, the format M480Emu plays.
+	whdr[i] then points at the converted data; the Mac samples of
+	block i stay at m480_sndSrc[i].
+*/
+#define M480_SndRate 44100
+#define M480_SndMaxFrames ((kOneBuffLen * M480_SndRate) / SOUND_SAMPLERATE + 4)
+LOCALVAR tpSoundSamp m480_sndSrc[kSoundBuffers];
+LOCALVAR si4b *m480_sndOut = NULL;
+LOCALVAR ui5r m480_sndPos = 0; /* 16.16 position into the source */
+
+LOCALFUNC MMRESULT M480_WaveWrite(WAVEHDR *pwh)
+{
+	int i = pwh - whdr;
+	ui3b *src = (ui3b *)m480_sndSrc[i];
+	si4b *d = m480_sndOut + i * M480_SndMaxFrames * 2;
+	ui5r step = ((ui5r)SOUND_SAMPLERATE << 16) / M480_SndRate;
+	ui5r end = (ui5r)kOneBuffLen << 16;
+	ui5r pos = m480_sndPos;
+	int n = 0;
+
+	while ((pos < end) && (n < M480_SndMaxFrames)) {
+#if 3 == kLn2SoundSampSz
+		si4b v = (si4b)(((int)src[pos >> 16] - 128) << 8);
+#else
+		si4b v = (si4b)(((ui4b *)src)[pos >> 16] - 0x8000);
+#endif
+		d[0] = v;
+		d[1] = v;
+		d += 2;
+		++n;
+		pos += step;
+	}
+	m480_sndPos = pos - end;
+
+	(void) waveOutUnprepareHeader(hWaveOut, pwh, sizeof(WAVEHDR));
+	pwh->dwBufferLength = n * 4;
+	pwh->dwFlags = 0;
+	(void) waveOutPrepareHeader(hWaveOut, pwh, sizeof(WAVEHDR));
+	return waveOutWrite(hWaveOut, pwh, sizeof(WAVEHDR));
+}
+#else
+#define M480_WaveWrite(pwh) waveOutWrite(hWaveOut, (pwh), sizeof(WAVEHDR))
+#endif
+
 
 LOCALPROC MySound_BeginPlaying(void)
 {
@@ -2435,7 +2483,21 @@ LOCALPROC MySound_Start(void)
 		wfex.nChannels = 1;
 		wfex.nSamplesPerSec = SOUND_SAMPLERATE;
 		wfex.nAvgBytesPerSec = SOUND_SAMPLERATE;
-#if 3 == kLn2SoundSampSz
+#if M480UI
+		wfex.nChannels = 2;
+		wfex.nSamplesPerSec = M480_SndRate;
+		wfex.nAvgBytesPerSec = M480_SndRate * 4;
+		wfex.nBlockAlign = 4;
+		wfex.wBitsPerSample = 16;
+		if (NULL == m480_sndOut) {
+			m480_sndOut = (si4b *)malloc(
+				kSoundBuffers * M480_SndMaxFrames * 4);
+		}
+		m480_sndPos = 0;
+		if (NULL == m480_sndOut) {
+			return;
+		}
+#elif 3 == kLn2SoundSampSz
 		wfex.nBlockAlign = 1;
 		wfex.wBitsPerSample = 8;
 #elif 4 == kLn2SoundSampSz
@@ -2458,8 +2520,14 @@ LOCALPROC MySound_Start(void)
 			p = TheSoundBuffer;
 			pwh = whdr;
 			for (i = 0; i < kSoundBuffers; ++i) {
+#if M480UI
+				m480_sndSrc[i] = p;
+				pwh->lpData = (LPSTR)(m480_sndOut + i * M480_SndMaxFrames * 2);
+				pwh->dwBufferLength = M480_SndMaxFrames * 4;
+#else
 				pwh->lpData = (LPSTR)p;
 				pwh->dwBufferLength = kOneBuffSz;
+#endif
 				pwh->dwBytesRecorded = 0;
 				pwh->dwUser = 0;
 				pwh->dwFlags = 0;
@@ -2564,8 +2632,7 @@ label_retry:
 					kOneBuffLen,
 					*(TheSoundBuffer
 						+ (LastPlayedOffset & kAllBuffMask)));
-				mmr = waveOutWrite(
-					hWaveOut, &whdr[PrevPlayBuffer], sizeof(WAVEHDR));
+				mmr = M480_WaveWrite(&whdr[PrevPlayBuffer]);
 				if (mmr != MMSYSERR_NOERROR) {
 					whdr[PrevPlayBuffer].dwFlags |= WHDR_DONE;
 					/*
@@ -2606,8 +2673,7 @@ LOCALPROC MySound_FilledBlocks(void)
 			whdr[CurFillBuffer].lpData);
 
 		if (hWaveOut != NULL) {
-			MMRESULT mmr = waveOutWrite(hWaveOut,
-				&whdr[CurFillBuffer], sizeof(WAVEHDR));
+			MMRESULT mmr = M480_WaveWrite(&whdr[CurFillBuffer]);
 			if (mmr == MMSYSERR_NOERROR) {
 				IsOk = trueblnr;
 			}
