@@ -10,6 +10,7 @@
  *  - 홈 맨 위 Wi-Fi·블루투스 단추: 누르면 켜기/끄기·설정 열기 메뉴, 꾹 누르면 설정 바로 열기
  *  - 아이콘 블럭·Wi-Fi/블루투스 단추 반투명 (설정에서 정도 조절)
  *  - 앱마다 블럭 색·아이콘(내장 그림 18가지) 바꾸기, 아이콘 없는 앱은 내장 그림 자동
+ *  - 폴더: 홈에 폴더를 만들어 앱을 넣어 정리 (앱을 폴더 위에 끌어 놓기, 이름·색 바꾸기)
  *  - 오늘(Today) 화면이 앞으로 나오면 자동으로 M480Home을 대신 보여 줌 (설정에서 끌 수 있음)
  *
  * 키: 방향키 이동, 가운데(확인) 실행, 왼쪽 소프트키 전체 앱, 오른쪽 소프트키 실행 중, 뒤로 = 홈
@@ -35,7 +36,7 @@
 
 #define APP_CLASS L"M480HomeWnd"
 #define APP_TITLE L"M480 홈"
-#define APP_VER   L"1.5"
+#define APP_VER   L"1.6"
 
 #ifndef VK_OFF
 #define VK_OFF 0xDF
@@ -87,9 +88,13 @@ typedef struct {
     int pos;                  /* 홈 칸 번호 (페이지*칸수 + 칸) */
     int color;                /* 0 자동, k: BLOCK[k-1] */
     int glyph;                /* 0 자동, -1 원래 아이콘, k: 내장 그림 k */
+    int fid;                  /* >0: 이 칸은 폴더 (폴더 번호) */
+    int infolder;             /* >0: 이 앱은 그 번호 폴더 안에 있음 (pos는 폴더 안 순서) */
+    HICON sicon;              /* 작은 아이콘 (폴더 미리보기용) */
+    int siconTried;
 } App;
 
-#define MAX_FAV 60
+#define MAX_FAV 120
 #define MAX_ALL 200
 static App g_fav[MAX_FAV];
 static int g_favN;
@@ -118,6 +123,12 @@ static struct {
 /* 화면 */
 enum { SCR_HOME, SCR_ALL, SCR_RUN, SCR_SET, SCR_WALL, SCR_EDIT, SCR_N };
 static int g_editIdx = -1;   /* 색·아이콘 바꾸는 앱 (-1: 모든 앱 색) */
+static int g_folderOpen = -1;  /* 열려 있는 폴더 (g_fav 번호) */
+static int g_namePick = -1;    /* 이름 고르는 폴더 (g_fav 번호) */
+static int g_addFolder;        /* 전체 앱 '넣기' 대상 폴더 번호 (0: 홈) */
+static int g_fscroll;          /* 폴더 안 목록 세로 위치 */
+static int g_modalHit0;        /* 맨 위 창(폴더·이름 고르기)의 첫 눌림 영역 번호 (-1: 없음) */
+static HWND g_editWnd;         /* 폴더 이름 직접 입력 칸 */
 static int g_scr = SCR_HOME;
 static int g_page;
 static int g_scroll[SCR_N], g_contentH[SCR_N];
@@ -138,7 +149,7 @@ static void grid_dims(int *cols, int *rows);
 
 /* 눌림 영역 */
 enum {
-    H_NONE, H_TILE, H_EMPTY, H_ADDTILE, H_ECOLOR, H_EGLYPH, H_EALL, H_EAUTOALL, H_QWIFI, H_QBT, H_WDIM, H_WPRESET, H_WPIC, H_NAV_ALL, H_NAV_RUN, H_NAV_SET, H_BACK, H_ROW, H_CLOSE, H_CLOSEALL,
+    H_NONE, H_TILE, H_EMPTY, H_ADDTILE, H_FBG, H_FAPP, H_FADD, H_FNAME, H_FDEL, H_FCLOSE, H_NPRESET, H_NINPUT, H_NOK, H_NCANCEL, H_NBG, H_ECOLOR, H_EGLYPH, H_EALL, H_EAUTOALL, H_QWIFI, H_QBT, H_WDIM, H_WPRESET, H_WPIC, H_NAV_ALL, H_NAV_RUN, H_NAV_SET, H_BACK, H_ROW, H_CLOSE, H_CLOSEALL,
     H_VOLDN, H_VOLUP, H_OFF, H_OPT, H_MENU, H_MENU_BG, H_DOT, H_DONE
 };
 typedef struct { RECT r; int id, arg; } Hit;
@@ -147,13 +158,14 @@ static Hit g_hit[MAX_HIT];
 static int g_hitN;
 
 /* 꾹 누르면 나오는 메뉴 */
-enum { M_FAV_REMOVE = 1, M_FAV_EDIT, M_ALL_ADD, M_ALL_REMOVE, M_RUN_CLOSE, M_WIFI_TOGGLE, M_WIFI_SET, M_BT_TOGGLE, M_BT_SET, M_CANCEL };
+enum { M_FAV_REMOVE = 1, M_FAV_EDIT, M_FOLDER_NEW, M_FOLDER_PUT, M_FOLDER_OUT, M_FOLDER_OPEN, M_FOLDER_NAME,
+       M_FOLDER_DEL, M_FOLDER_DELOK, M_ADD_APPS, M_ADD_FOLDER, M_ALL_ADD, M_ALL_REMOVE, M_RUN_CLOSE, M_WIFI_TOGGLE, M_WIFI_SET, M_BT_TOGGLE, M_BT_SET, M_CANCEL };
 static struct {
     int on, target;
     wchar_t title[64];
     const wchar_t *hint;
-    int n, act[6];
-    const wchar_t *label[6];
+    int n, act[8], arg[8];
+    const wchar_t *label[8];
 } g_menu;
 
 /* 알림 한 줄 */
@@ -352,12 +364,16 @@ static void app_set(App *a, const wchar_t *path, const wchar_t *target, const wc
 static void app_free_icon(App *a)
 {
     if (a->icon) DestroyIcon(a->icon);
+    if (a->sicon) DestroyIcon(a->sicon);
     a->icon = NULL;
     a->iconTried = 0;
+    a->sicon = NULL;
+    a->siconTried = 0;
 }
 
 static HICON app_icon(App *a)
 {
+    if (a->fid) return NULL;
     if (!a->iconTried) {
         a->iconTried = 1;
         if (pFileInfo) {
@@ -368,6 +384,21 @@ static HICON app_icon(App *a)
         }
     }
     return a->icon;
+}
+
+static HICON app_small_icon(App *a)
+{
+    if (a->fid) return NULL;
+    if (!a->siconTried) {
+        a->siconTried = 1;
+        if (pFileInfo) {
+            SHFILEINFOW fi;
+            memset(&fi, 0, sizeof(fi));
+            if (pFileInfo(a->path, 0, &fi, sizeof(fi), SHGFI_ICON | SHGFI_SMALLICON) && fi.hIcon)
+                a->sicon = fi.hIcon;
+        }
+    }
+    return a->sicon;
 }
 
 static int is_self(const wchar_t *key)
@@ -488,7 +519,7 @@ static int fav_find(const wchar_t *key)
 static int fav_at(int pos)
 {
     int i;
-    for (i = 0; i < g_favN; i++) if (g_fav[i].pos == pos) return i;
+    for (i = 0; i < g_favN; i++) if (!g_fav[i].infolder && g_fav[i].pos == pos) return i;
     return -1;
 }
 static int first_free(int from)
@@ -514,6 +545,9 @@ static int fav_add(const App *a)
     g_fav[g_favN] = *a;
     g_fav[g_favN].icon = NULL;
     g_fav[g_favN].iconTried = 0;
+    g_fav[g_favN].sicon = NULL;
+    g_fav[g_favN].siconTried = 0;
+    g_fav[g_favN].infolder = 0;
     {
         /* '앱 추가' 칸 자리는 비켜서 넣음 (그 칸이 계속 그 자리에 있도록) */
         int p = g_addFrom < 0 ? 0 : g_addFrom;
@@ -526,7 +560,20 @@ static int fav_add(const App *a)
 static void fav_remove(int i)
 {
     if (i < 0 || i >= g_favN) return;
+    if (g_fav[i].fid) {                    /* 폴더를 지우면 안의 앱은 홈 빈칸으로 */
+        int k, fid = g_fav[i].fid;
+        for (k = 0; k < g_favN; k++)
+            if (g_fav[k].infolder == fid) { g_fav[k].infolder = 0; g_fav[k].pos = -1; }
+        for (k = 0; k < g_favN; k++)
+            if (g_fav[k].pos == -1 && !g_fav[k].infolder && !g_fav[k].fid) {
+                int p = 0;
+                while (fav_at(p) >= 0 || p == g_set.addPos || (p == g_fav[i].pos)) p++;
+                g_fav[k].pos = p;
+            }
+    }
     if (g_lift == i) g_lift = -1;
+    if (g_folderOpen == i) g_folderOpen = -1;
+    else if (g_folderOpen > i) g_folderOpen--;
     app_free_icon(&g_fav[i]);
     memmove(&g_fav[i], &g_fav[i + 1], sizeof(App) * (g_favN - i - 1));
     g_favN--;
@@ -540,6 +587,7 @@ static void regrid(int oldGrid, int newGrid)
     int i, lost[MAX_FAV], nl = 0;
     for (i = 0; i < g_favN; i++) {
         int pg = g_fav[i].pos / (oc * orr), cell = g_fav[i].pos % (oc * orr), r = cell / oc, c = cell % oc;
+        if (g_fav[i].infolder) continue;
         if (r < nr && c < nc) g_fav[i].pos = pg * nc * nr + r * nc + c;
         else { g_fav[i].pos = -1000 - i; lost[nl++] = i; }
     }
@@ -548,6 +596,67 @@ static void regrid(int oldGrid, int newGrid)
         int pg = g_set.addPos / (oc * orr), cell = g_set.addPos % (oc * orr), r = cell / oc, c = cell % oc;
         g_set.addPos = (r < nr && c < nc) ? pg * nc * nr + r * nc + c : -1;
     }
+}
+
+
+/* ---- 폴더 ---- */
+static int folder_find(int fid)
+{
+    int i;
+    for (i = 0; i < g_favN; i++) if (g_fav[i].fid == fid) return i;
+    return -1;
+}
+static int folder_count(int fid)
+{
+    int i, n = 0;
+    for (i = 0; i < g_favN; i++) if (g_fav[i].infolder == fid) n++;
+    return n;
+}
+static int folder_next(int fid)
+{
+    int i, mx = -1;
+    for (i = 0; i < g_favN; i++) if (g_fav[i].infolder == fid && g_fav[i].pos > mx) mx = g_fav[i].pos;
+    return mx + 1;
+}
+/* 폴더 안 앱 번호들을 순서대로 */
+static int folder_list(int fid, int *out, int max)
+{
+    int i, j, n = 0;
+    for (i = 0; i < g_favN && n < max; i++) if (g_fav[i].infolder == fid) out[n++] = i;
+    for (i = 1; i < n; i++)
+        for (j = i; j > 0 && g_fav[out[j - 1]].pos > g_fav[out[j]].pos; j--) { int t = out[j]; out[j] = out[j - 1]; out[j - 1] = t; }
+    return n;
+}
+static void folder_put(int app, int fid)
+{
+    if (app < 0 || app >= g_favN || g_fav[app].fid) return;
+    g_fav[app].pos = folder_next(fid);
+    g_fav[app].infolder = fid;
+}
+static void folder_take_out(int app)
+{
+    int p = 0;
+    if (app < 0 || app >= g_favN || !g_fav[app].infolder) return;
+    g_fav[app].infolder = 0;
+    g_fav[app].pos = -5000;
+    while (fav_at(p) >= 0 || p == g_set.addPos) p++;
+    g_fav[app].pos = p;
+}
+/* 새 폴더를 pos 칸에 만들고 g_fav 번호를 돌려줌 */
+static int folder_new(int pos)
+{
+    int i, fid = 1;
+    App *f;
+    if (g_favN >= MAX_FAV) return -1;
+    for (i = 0; i < g_favN; i++) if (g_fav[i].fid >= fid) fid = g_fav[i].fid + 1;
+    f = &g_fav[g_favN];
+    memset(f, 0, sizeof(*f));
+    f->fid = fid;
+    _snwprintf(f->key, MAX_PATH, L"folder:%d", fid);
+    wcscpy(f->name, L"새 폴더");
+    f->pos = pos;
+    g_favN++;
+    return g_favN - 1;
 }
 
 /* 기본 홈: M480 앱을 찾아서 + 파일 탐색기·설정 */
@@ -634,7 +743,8 @@ static void save_settings(void)
                        L"today=%d\r\ngrid=%d\r\nclock24=%d\r\nwall=%d\r\nwalldim=%d\r\nwallpath=%s\r\naddpos=%d\r\nopacity=%d\r\nfavinit=2\r\n",
                        g_set.replaceToday, g_set.grid, g_set.clock24, g_set.wallType, g_set.wallDim, g_set.wallPath, g_set.addPos, g_set.opacity);
         else
-            _snwprintf(line, sizeof(line) / sizeof(wchar_t), L"fav=%d\t%s\t%s\t%s\t%d\t%d\r\n", g_fav[i].pos, g_fav[i].path, g_fav[i].key, g_fav[i].name, g_fav[i].color, g_fav[i].glyph);
+            _snwprintf(line, sizeof(line) / sizeof(wchar_t), L"fav=%d\t%s\t%s\t%s\t%d\t%d\t%d\t%d\r\n", g_fav[i].pos, g_fav[i].path, g_fav[i].key, g_fav[i].name,
+                       g_fav[i].color, g_fav[i].glyph, g_fav[i].fid, g_fav[i].infolder);
         n = WideCharToMultiByte(CP_UTF8, 0, line, -1, u8, sizeof(u8), NULL, NULL);
         if (n > 1) WriteFile(f, u8, n - 1, &wr, NULL);
     }
@@ -677,10 +787,10 @@ static int load_settings(void)
         else if (!wcsncmp(line, L"favinit=", 8)) inited = 1;
         else if (!wcsncmp(line, L"fav=", 4) && g_favN < MAX_FAV) {
             /* 1.1: fav=칸<TAB>경로<TAB>키<TAB>이름   1.0: fav=경로<TAB>키<TAB>이름 */
-            wchar_t *f[6], *q = line + 4;
+            wchar_t *f[8], *q = line + 4;
             int nf = 0;
             App *ap;
-            while (nf < 6) {
+            while (nf < 8) {
                 f[nf++] = q;
                 q = wcschr(q, L'\t');
                 if (!q) break;
@@ -689,9 +799,13 @@ static int load_settings(void)
             if (nf < 3) continue;
             ap = &g_fav[g_favN];
             memset(ap, 0, sizeof(*ap));
-            if (nf == 6) {
+            if (nf >= 6) {
                 ap->color = (int)wcstol(f[4], NULL, 10);
                 ap->glyph = (int)wcstol(f[5], NULL, 10);
+            }
+            if (nf >= 8) {
+                ap->fid = (int)wcstol(f[6], NULL, 10);
+                ap->infolder = (int)wcstol(f[7], NULL, 10);
             }
             if (nf >= 4) {
                 ap->pos = (int)wcstol(f[0], NULL, 10);
@@ -700,7 +814,7 @@ static int load_settings(void)
             wcsncpy(ap->path, f[0], MAX_PATH - 1);
             wcsncpy(ap->key, f[1], MAX_PATH - 1);
             wcsncpy(ap->name, f[2], 63);
-            if (fav_at(ap->pos) >= 0) ap->pos = first_free(0);
+            if (!ap->infolder && fav_at(ap->pos) >= 0) ap->pos = first_free(0);
             g_favN++;
         }
     }
@@ -1522,11 +1636,50 @@ static void draw_glyph(int g, int x, int y, int sz, COLORREF c)
 }
 
 /* 앱 그림: 블럭(반투명) + 내장 그림 / 원래 아이콘 / 첫 글자 */
-static void draw_app_badge_a(App *a, int x, int y, int sz, int alpha)
+static void draw_mini(App *a, int x, int y, int s)
 {
     COLORREF c = block_color(a), fg = is_light(c) ? RGB(28, 28, 32) : C_TEXT;
     int g = app_glyph(a);
-    HICON ic = g ? NULL : app_icon(a);
+    HICON ic = g ? NULL : app_small_icon(a);
+    rrect(x, y, s, s, s / 4, c);
+    if (g) draw_glyph(g, x, y, s, fg);
+    else if (ic && s >= 14) DrawIconEx(g_dc, x + (s - 16) / 2, y + (s - 16) / 2, ic, 16, 16, 0, NULL, DI_NORMAL);
+    else {
+        wchar_t l[2];
+        int sh = g_shadow;
+        l[0] = a->name[0]; l[1] = 0;
+        g_shadow = 0;
+        text(fSmall, fg, x, y, s, s, l, 1);
+        g_shadow = sh;
+    }
+}
+
+/* 폴더 칸: 블럭 + 안에 든 앱 4개 작게 */
+static void draw_folder_tile(App *f, int x, int y, int sz, int alpha)
+{
+    int list[4], n = folder_list(f->fid, list, 4), pad = sz >= S(50) ? S(4) : S(3), ms = (sz - pad * 3) / 2, i;
+    COLORREF c = f->color > 0 && f->color <= N_BLOCK ? BLOCK[f->color - 1].c : RGB(72, 74, 86);
+    ablend(x, y, sz, sz, sz / 4, c, alpha);
+    frame(x, y, sz, sz, sz / 4, 1, RGB(170, 170, 180));
+    for (i = 0; i < n; i++)
+        draw_mini(&g_fav[list[i]], x + pad + (i % 2) * (ms + pad), y + pad + (i / 2) * (ms + pad), ms);
+    if (n == 0) {
+        static const short fp[][2] = { {18,52},{92,52},{114,78},{222,78},{222,196},{18,196} };
+        int sh = 0;
+        (void)sh;
+        gsz = sz * 50 / 100; gx0 = x + (sz - gsz) / 2; gy0 = y + (sz - gsz) / 2;
+        g_poly(fp, 6, RGB(200, 200, 208));
+    }
+}
+
+static void draw_app_badge_a(App *a, int x, int y, int sz, int alpha)
+{
+    COLORREF c = block_color(a), fg = is_light(c) ? RGB(28, 28, 32) : C_TEXT;
+    int g;
+    HICON ic;
+    if (a->fid) { draw_folder_tile(a, x, y, sz, alpha); return; }
+    g = app_glyph(a);
+    ic = g ? NULL : app_icon(a);
     ablend(x, y, sz, sz, sz / 4, c, alpha);
     if (g) draw_glyph(g, x, y, sz, fg);
     else if (ic) {
@@ -1556,7 +1709,7 @@ static void grid_dims(int *cols, int *rows)
 static int home_pages(void)
 {
     int per = per_page(), mx = add_pos(), i, n;
-    for (i = 0; i < g_favN; i++) if (g_fav[i].pos > mx) mx = g_fav[i].pos;
+    for (i = 0; i < g_favN; i++) if (!g_fav[i].infolder && g_fav[i].pos > mx) mx = g_fav[i].pos;
     n = mx / per + 1;
     if (g_dragging && g_page >= n - 1) n = g_page + 2;   /* 끌고 있을 때는 빈 페이지 하나 더 */
     return n;
@@ -1815,12 +1968,16 @@ static void paint_all_apps(void)
 {
     int i, y0 = LIST_TOP - g_scroll[SCR_ALL];
     wchar_t t[48];
-    if (g_addMode) wcscpy(t, L"홈에 넣을 앱 고르기");
+    if (g_addMode && g_addFolder) {
+        int fi = folder_find(g_addFolder);
+        _snwprintf(t, 48, L"'%s'에 넣을 앱", fi >= 0 ? g_fav[fi].name : L"폴더");
+    } else if (g_addMode) wcscpy(t, L"홈에 넣을 앱 고르기");
     else _snwprintf(t, 48, L"전체 앱 (%d)", g_allN);
     g_contentH[SCR_ALL] = g_allN * ROW_H + S(8);
     list_clip(1);
     for (i = 0; i < g_allN; i++) {
-        int y = y0 + i * ROW_H, inFav = fav_find(g_all[i].key) >= 0;
+        int y = y0 + i * ROW_H, fi = fav_find(g_all[i].key), inFav = fi >= 0;
+        if (g_addMode && g_addFolder) inFav = fi >= 0 && g_fav[fi].infolder == g_addFolder;
         if (!row_visible(y, ROW_H)) continue;
         if (pressed(H_ROW, i)) fill(0, y, W, ROW_H, C_PRESS);
         if (g_keyMode && g_focus == i && !g_menu.on) frame(S(2), y + S(1), W - S(4), ROW_H - S(2), S(6), S(2), C_FOCUS);
@@ -2291,7 +2448,7 @@ static void paint_edit(void)
         hit_row(x, yy, cw, ch, H_ECOLOR, i);
     }
     y += ((N_BLOCK + cols) / cols) * (ch + gap) + S(4);
-    if (a) {
+    if (a && !a->fid) {
         /* 이 색을 모든 앱에 */
         if (row_visible(y, S(36))) {
             rrect(S(14), y, W - S(28), S(36), S(8), pressed(H_EALL, 0) ? C_PRESS : C_CARD);
@@ -2331,12 +2488,134 @@ static void paint_edit(void)
     paint_title(a ? a->name : L"모든 앱 블럭 색", NULL);
 }
 
+/* ---- 열린 폴더 ---- */
+#define FCOLS 3
+static void paint_folder(void)
+{
+    App *f;
+    int list[MAX_FAV], n, i, x0 = S(10), y0 = S(26), w = W - S(20), h, gy, gh, cw, ch = S(64), rows, vis, bw, by;
+    if (g_folderOpen < 0 || g_folderOpen >= g_favN || !g_fav[g_folderOpen].fid) { g_folderOpen = -1; return; }
+    f = &g_fav[g_folderOpen];
+    n = folder_list(f->fid, list, MAX_FAV);
+    h = H - NAV_H - S(6) - y0;
+    g_modalHit0 = g_hitN;
+    /* 뒤 어둡게 (누르면 닫힘) */
+    ablend(0, 0, W, H, 0, RGB(0, 0, 0), 120);
+    hit_add(0, 0, W, H, H_FBG, 0);
+    ablend(x0, y0, w, h, S(14), RGB(34, 34, 40), 235);
+    /* 제목 (누르면 이름 바꾸기) */
+    if (pressed(H_FNAME, 0)) rrect(x0 + S(6), y0 + S(4), w - S(56), S(34), S(8), C_PRESS);
+    text(fHead, C_TEXT, x0 + S(14), y0 + S(4), w - S(70), S(34), f->name, 0);
+    hit_add(x0, y0, w - S(48), S(42), H_FNAME, 0);
+    if (pressed(H_FCLOSE, 0)) circle(x0 + w - S(24), y0 + S(21), S(15), C_PRESS);
+    glyph_x(x0 + w - S(24), y0 + S(21), C_TEXT);
+    hit_add(x0 + w - S(48), y0, S(48), S(42), H_FCLOSE, 0);
+    /* 앱 칸 */
+    gy = y0 + S(44);
+    bw = S(36);
+    gh = h - S(44) - bw - S(14);
+    cw = (w - S(12)) / FCOLS;
+    rows = (n + FCOLS - 1) / FCOLS;
+    vis = rows * ch - gh;
+    if (vis < 0) vis = 0;
+    if (g_fscroll > vis) g_fscroll = vis;
+    if (g_fscroll < 0) g_fscroll = 0;
+    {
+        HRGN rg = CreateRectRgn(x0, gy, x0 + w, gy + gh);
+        SelectClipRgn(g_dc, rg);
+        DeleteObject(rg);
+    }
+    for (i = 0; i < n; i++) {
+        int cx = x0 + S(6) + (i % FCOLS) * cw, cy = gy + (i / FCOLS) * ch - g_fscroll, b = S(40);
+        App *a = &g_fav[list[i]];
+        if (cy + ch <= gy || cy >= gy + gh) continue;
+        if (pressed(H_FAPP, list[i])) rrect(cx + S(2), cy, cw - S(4), ch - S(2), S(8), C_PRESS);
+        draw_app_badge_a(a, cx + (cw - b) / 2, cy + S(4), b, 255);
+        text(fSmall, C_TEXT, cx + S(2), cy + S(4) + b + S(1), cw - S(4), S(16), a->name, 1);
+        {
+            int t = cy < gy ? gy : cy, bt = cy + ch > gy + gh ? gy + gh : cy + ch;
+            if (bt > t) hit_add(cx, t, cw, bt - t, H_FAPP, list[i]);
+        }
+    }
+    if (n == 0) {
+        text(fNorm, C_SUB, x0, gy + S(20), w, S(22), L"비어 있는 폴더예요", 1);
+        text(fSmall, C_SUB, x0, gy + S(44), w, S(20), L"'앱 넣기'를 누르거나 홈에서 앱을 끌어 놓기", 1);
+    }
+    SelectClipRgn(g_dc, NULL);
+    if (vis > 0) {   /* 스크롤 표시 */
+        int th = gh * gh / (rows * ch), ty = gy + (gh - th) * g_fscroll / vis;
+        rrect(x0 + w - S(5), ty, S(3), th, S(1), C_DIM);
+    }
+    /* 아래 단추 */
+    by = y0 + h - bw - S(8);
+    {
+        static const wchar_t *lab[3] = { L"앱 넣기", L"이름 바꾸기", L"폴더 지우기" };
+        int id[3] = { H_FADD, H_FNAME, H_FDEL }, k, bx, bwid = (w - S(12) - S(12)) / 3;
+        for (k = 0; k < 3; k++) {
+            bx = x0 + S(6) + k * (bwid + S(6));
+            rrect(bx, by, bwid, bw, S(8), pressed(id[k], 1) ? C_PRESS : k == 0 ? C_ACCENT : RGB(54, 54, 62));
+            text(fBold, k == 2 ? RGB(255, 150, 140) : C_TEXT, bx, by, bwid, bw, lab[k], 1);
+            hit_add(bx, by, bwid, bw, id[k], 1);
+        }
+    }
+}
+
+/* ---- 폴더 이름 고르기 ---- */
+static const wchar_t *FOLDER_NAMES[] = { L"게임", L"인터넷", L"음악·영상", L"만화·사진", L"도구", L"설정", L"통신", L"기타" };
+#define N_FNAMES 8
+static void paint_namepick(void)
+{
+    int x0 = S(16), w = W - S(32), y0, h, i, cw = (w - S(30)) / 2, ch = S(34);
+    if (g_namePick < 0 || g_namePick >= g_favN) { g_namePick = -1; return; }
+    g_modalHit0 = g_hitN;
+    ablend(0, 0, W, H, 0, RGB(0, 0, 0), 130);
+    hit_add(0, 0, W, H, H_NBG, 0);
+    if (g_editWnd) {
+        /* 직접 입력: 위쪽에 입력 칸 (아래는 키보드) */
+        y0 = S(8); h = S(118);
+        rrect(x0, y0, w, h, S(12), RGB(40, 40, 46));
+        text(fHead, C_TEXT, x0 + S(12), y0 + S(2), w - S(24), S(30), L"폴더 이름 입력", 0);
+        /* 입력 칸 자리 (S(36)~S(70)) 는 EDIT 창이 그림 */
+        {
+            int bwid = (w - S(36)) / 2, by = y0 + S(76);
+            rrect(x0 + S(12), by, bwid, S(34), S(8), pressed(H_NOK, 0) ? C_PRESS : C_ACCENT);
+            text(fBold, C_TEXT, x0 + S(12), by, bwid, S(34), L"확인", 1);
+            hit_add(x0 + S(12), by, bwid, S(34), H_NOK, 0);
+            rrect(x0 + S(24) + bwid, by, bwid, S(34), S(8), pressed(H_NCANCEL, 0) ? C_PRESS : RGB(60, 60, 68));
+            text(fBold, C_TEXT, x0 + S(24) + bwid, by, bwid, S(34), L"취소", 1);
+            hit_add(x0 + S(24) + bwid, by, bwid, S(34), H_NCANCEL, 0);
+        }
+        return;
+    }
+    h = S(40) + ((N_FNAMES + 1) / 2) * (ch + S(6)) + ch + S(16);
+    y0 = (H - h) / 2;
+    if (y0 < S(4)) y0 = S(4);
+    rrect(x0, y0, w, h, S(12), RGB(40, 40, 46));
+    text(fHead, C_TEXT, x0 + S(14), y0, w - S(28), S(40), L"폴더 이름 고르기", 0);
+    for (i = 0; i < N_FNAMES; i++) {
+        int x = x0 + S(10) + (i % 2) * (cw + S(10)), y = y0 + S(40) + (i / 2) * (ch + S(6));
+        int sel = wcscmp(g_fav[g_namePick].name, FOLDER_NAMES[i]) == 0;
+        rrect(x, y, cw, ch, S(8), pressed(H_NPRESET, i) ? C_PRESS : sel ? C_ACCENT : RGB(56, 56, 64));
+        text(fBold, C_TEXT, x, y, cw, ch, FOLDER_NAMES[i], 1);
+        hit_add(x, y, cw, ch, H_NPRESET, i);
+    }
+    {
+        int y = y0 + S(40) + ((N_FNAMES + 1) / 2) * (ch + S(6));
+        rrect(x0 + S(10), y, w - S(20), ch, S(8), pressed(H_NINPUT, 0) ? C_PRESS : RGB(56, 56, 64));
+        text(fBold, C_TEXT, x0 + S(10), y, w - S(20), ch, L"직접 입력 (키보드)", 1);
+        hit_add(x0 + S(10), y, w - S(20), ch, H_NINPUT, 0);
+    }
+}
+
 static void paint_menu(void)
 {
-    int i, w = W - S(40), rh = S(42), hh = g_menu.hint ? S(18) : 0, h = S(44) + hh + g_menu.n * rh + S(8);
-    int x = S(20), y = (H - h) / 2;
-    /* 뒤를 어둡게: 줄무늬로 흉내 (CE GDI에는 반투명이 없음) */
-    for (i = 0; i < H; i += 2) fill(0, i, W, 1, RGB(0, 0, 0));
+    int i, w = W - S(40), rh = S(42), hh = g_menu.hint ? S(18) : 0, h, x = S(20), y;
+    if (g_menu.n > 0 && S(44) + hh + g_menu.n * rh + S(16) > H) rh = (H - S(44) - hh - S(16)) / g_menu.n;   /* 많으면 줄 높이 줄임 */
+    h = S(44) + hh + g_menu.n * rh + S(8);
+    y = (H - h) / 2;
+    /* 뒤를 어둡게 */
+    if (g_bits) ablend(0, 0, W, H, 0, RGB(0, 0, 0), 130);
+    else for (i = 0; i < H; i += 2) fill(0, i, W, 1, RGB(0, 0, 0));
     hit_add(0, 0, W, H, H_MENU_BG, 0);
     rrect(x, y, w, h, S(12), RGB(40, 40, 46));
     text(fHead, C_TEXT, x + S(14), y, w - S(28), S(40), g_menu.title, 0);
@@ -2389,6 +2668,9 @@ static void paint_all(HDC hdc)
     case SCR_EDIT: paint_edit(); break;
     }
     paint_nav();
+    g_modalHit0 = -1;
+    if (g_scr == SCR_HOME && g_folderOpen >= 0) paint_folder();
+    if (g_namePick >= 0) paint_namepick();
     paint_toast();
     if (g_menu.on) paint_menu();
     BitBlt(hdc, 0, 0, W, H, mdc, 0, 0, SRCCOPY);
@@ -2401,8 +2683,56 @@ static void paint_all(HDC hdc)
 /* ------------------------------------------------------------------ */
 /* 동작                                                                 */
 /* ------------------------------------------------------------------ */
+/* ---- 폴더 이름 직접 입력 (EDIT 칸 + 화면 키보드) ---- */
+typedef BOOL (WINAPI *PFN_SipShow)(DWORD);
+static void sip_panel(int on)
+{
+    static PFN_SipShow pSip;
+    static int tried;
+    if (!tried) {
+        HMODULE h = LoadLibraryW(L"coredll.dll");
+        tried = 1;
+        if (h) pSip = (PFN_SipShow)GetProcAddressW(h, L"SipShowIM");
+    }
+    if (pSip) pSip(on ? 1 : 0);
+}
+static void name_input_end(int ok)
+{
+    if (!g_editWnd) return;
+    if (ok && g_namePick >= 0 && g_namePick < g_favN) {
+        wchar_t t[64], *a = t, *e;
+        GetWindowTextW(g_editWnd, t, 64);
+        t[63] = 0;
+        while (*a == L' ') a++;
+        e = a + wcslen(a);
+        while (e > a && e[-1] == L' ') *--e = 0;
+        if (*a) { wcsncpy(g_fav[g_namePick].name, a, 31); g_fav[g_namePick].name[31] = 0; save_settings(); }
+    }
+    DestroyWindow(g_editWnd);
+    g_editWnd = NULL;
+    sip_panel(0);
+    SetFocus(g_hwnd);
+    if (ok) g_namePick = -1;
+    redraw();
+}
+static void name_input_start(void)
+{
+    if (g_editWnd || g_namePick < 0) return;
+    g_editWnd = CreateWindowW(L"EDIT", g_fav[g_namePick].name, WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
+                              S(28), S(46), W - S(56), S(30), g_hwnd, (HMENU)101, g_inst, NULL);
+    if (!g_editWnd) return;
+    SendMessageW(g_editWnd, WM_SETFONT, (WPARAM)fHead, TRUE);
+    SendMessageW(g_editWnd, EM_SETSEL, 0, -1);
+    SetFocus(g_editWnd);
+    sip_panel(1);
+    redraw();
+}
+
 static void go(int scr)
 {
+    name_input_end(0);
+    g_folderOpen = -1;
+    g_namePick = -1;
     if (scr == SCR_ALL && g_scr != SCR_ALL) scan_all();
     if (scr == SCR_RUN) scan_running();
     if (scr == SCR_SET) read_volume();
@@ -2426,7 +2756,8 @@ static void menu_open(const wchar_t *title, int target)
 }
 static void menu_item(int act, const wchar_t *label)
 {
-    if (g_menu.n >= 6) return;
+    if (g_menu.n >= 8) return;
+    g_menu.arg[g_menu.n] = 0;
     g_menu.act[g_menu.n] = act;
     g_menu.label[g_menu.n] = label;
     g_menu.n++;
@@ -2459,6 +2790,12 @@ static void long_press(int id, int arg)
         MessageBeep(MB_OK);
         redraw();
         return;
+    } else if (id == H_FAPP && arg < g_favN) {
+        menu_open(g_fav[arg].name, arg);
+        menu_item(M_FOLDER_OUT, L"폴더에서 꺼내기 (홈으로)");
+        menu_item(M_FAV_EDIT, L"블럭 색·아이콘 바꾸기");
+        menu_item(M_FAV_REMOVE, L"홈에서 빼기");
+        menu_item(M_CANCEL, L"닫기");
     } else if (id == H_ROW && g_scr == SCR_ALL && arg < g_allN) {
         menu_open(g_all[arg].name, arg);
         if (fav_find(g_all[arg].key) >= 0) menu_item(M_ALL_REMOVE, L"홈에서 빼기");
@@ -2483,7 +2820,73 @@ static void menu_do(int i)
     g_focus = -1;
     switch (act) {
     case M_FAV_EDIT: g_editIdx = t; go(SCR_EDIT); return;
+    case M_FOLDER_NEW: {
+        int fi;
+        if (t < 0 || t >= g_favN || g_fav[t].fid) break;
+        fi = folder_new(g_fav[t].pos);
+        if (fi < 0) { toast(L"더 만들 수 없어요"); break; }
+        folder_put(t, g_fav[fi].fid);
+        save_settings();
+        g_folderOpen = fi; g_fscroll = 0;
+        g_namePick = fi;
+        break;
+    }
+    case M_FOLDER_PUT: {
+        int fi = folder_find(g_menu.arg[i]);
+        if (fi < 0 || t < 0 || t >= g_favN) break;
+        folder_put(t, g_menu.arg[i]);
+        save_settings();
+        _snwprintf(m, 96, L"'%s' 폴더에 넣었어요", g_fav[fi].name);
+        toast(m);
+        break;
+    }
+    case M_FOLDER_OUT: {
+        int keep = g_folderOpen;
+        folder_take_out(t);
+        save_settings();
+        g_folderOpen = keep;
+        toast(L"홈 빈칸으로 꺼냈어요");
+        break;
+    }
+    case M_FOLDER_OPEN: g_folderOpen = t; g_fscroll = 0; break;
+    case M_FOLDER_NAME: g_namePick = t; break;
+    case M_FOLDER_DEL:
+        if (t < 0 || t >= g_favN) break;
+        {
+            static wchar_t q[80];
+            _snwprintf(q, 80, L"'%s' 폴더를 지울까요?", g_fav[t].name);
+            menu_open(q, t);
+            g_menu.hint = L"안에 든 앱은 지워지지 않고 홈 빈칸으로 나와요";
+            menu_item(M_FOLDER_DELOK, L"폴더 지우기");
+            menu_item(M_CANCEL, L"취소");
+            redraw();
+            return;
+        }
+    case M_FOLDER_DELOK:
+        if (t < 0 || t >= g_favN || !g_fav[t].fid) break;
+        _snwprintf(m, 96, L"'%s' 폴더를 지웠어요", g_fav[t].name);
+        fav_remove(t);
+        g_folderOpen = -1;
+        save_settings();
+        toast(m);
+        break;
+    case M_ADD_APPS:
+        g_addFrom = t; g_addFolder = 0;
+        scan_all(); g_scroll[SCR_ALL] = 0; g_scr = SCR_ALL; g_addMode = 1; g_focus = -1;
+        break;
+    case M_ADD_FOLDER: {
+        int fi = folder_new(t), p;
+        if (fi < 0) { toast(L"더 만들 수 없어요"); break; }
+        p = t + 1;
+        while (fav_at(p) >= 0) p++;
+        g_set.addPos = p;                  /* '앱 추가' 칸은 다음 빈칸으로 */
+        save_settings();
+        g_folderOpen = fi; g_fscroll = 0;
+        g_namePick = fi;
+        break;
+    }
     case M_FAV_REMOVE:
+        if (t < 0 || t >= g_favN) break;
         _snwprintf(m, 96, L"%s 을(를) 홈에서 뺐어요", g_fav[t].name);
         fav_remove(t); save_settings(); toast(m);
         break;
@@ -2543,13 +2946,61 @@ static void option_do(int i)
 static void activate(int id, int arg)
 {
     switch (id) {
-    case H_TILE: if (arg < g_favN) launch(&g_fav[arg]); break;
+    case H_TILE:
+        if (arg < g_favN) {
+            if (g_fav[arg].fid) { g_folderOpen = arg; g_fscroll = 0; redraw(); }
+            else launch(&g_fav[arg]);
+        }
+        break;
     case H_ADDTILE:
-    case H_EMPTY: g_addFrom = arg; scan_all(); g_scroll[SCR_ALL] = 0; g_scr = SCR_ALL; g_addMode = 1; g_focus = -1; redraw(); break;
+        menu_open(L"앱 추가", arg);
+        menu_item(M_ADD_APPS, L"앱 넣기");
+        menu_item(M_ADD_FOLDER, L"새 폴더 만들기");
+        menu_item(M_CANCEL, L"닫기");
+        redraw();
+        break;
+    case H_EMPTY: break;
+    case H_FBG: case H_FCLOSE: g_folderOpen = -1; redraw(); break;
+    case H_FAPP:
+        if (arg < g_favN) { App *a = &g_fav[arg]; g_folderOpen = -1; launch(a); }
+        break;
+    case H_FADD:
+        if (g_folderOpen >= 0) {
+            g_addFolder = g_fav[g_folderOpen].fid;
+            g_folderOpen = -1;
+            scan_all(); g_scroll[SCR_ALL] = 0; g_scr = SCR_ALL; g_addMode = 1; g_focus = -1;
+            redraw();
+        }
+        break;
+    case H_FNAME: if (g_folderOpen >= 0) { g_namePick = g_folderOpen; redraw(); } break;
+    case H_FDEL:
+        if (g_folderOpen >= 0) {
+            g_menu.on = 1; g_menu.n = 1; g_menu.act[0] = M_FOLDER_DEL; g_menu.target = g_folderOpen;
+            menu_do(0);
+        }
+        break;
+    case H_NPRESET:
+        if (g_namePick >= 0 && arg < N_FNAMES) {
+            wcscpy(g_fav[g_namePick].name, FOLDER_NAMES[arg]);
+            save_settings();
+            g_namePick = -1;
+            redraw();
+        }
+        break;
+    case H_NINPUT: name_input_start(); break;
+    case H_NOK: name_input_end(1); break;
+    case H_NCANCEL: name_input_end(0); g_namePick = -1; redraw(); break;
+    case H_NBG: if (!g_editWnd) { g_namePick = -1; redraw(); } break;
     case H_NAV_ALL: go(g_scr == SCR_ALL ? SCR_HOME : SCR_ALL); break;
     case H_NAV_RUN: go(g_scr == SCR_RUN ? SCR_HOME : SCR_RUN); break;
     case H_NAV_SET: go(g_scr == SCR_SET ? SCR_HOME : SCR_SET); break;
-    case H_BACK: case H_DONE: go(g_scr == SCR_WALL || (g_scr == SCR_EDIT && g_editIdx < 0) ? SCR_SET : SCR_HOME); break;
+    case H_BACK: case H_DONE: {
+        int back = g_scr == SCR_ALL && g_addMode ? g_addFolder : 0;
+        go(g_scr == SCR_WALL || (g_scr == SCR_EDIT && g_editIdx < 0) ? SCR_SET : SCR_HOME);
+        g_addFolder = 0;
+        if (back) { g_folderOpen = folder_find(back); g_fscroll = 0; redraw(); }   /* 넣던 폴더 다시 열기 */
+        break;
+    }
     case H_ECOLOR:
         if (g_editIdx >= 0 && g_editIdx < g_favN) g_fav[g_editIdx].color = arg;
         else {
@@ -2580,7 +3031,13 @@ static void activate(int id, int arg)
         if (g_scr == SCR_ALL && arg < g_allN) {
             if (g_addMode) {
                 int f = fav_find(g_all[arg].key);
-                if (f >= 0) fav_remove(f); else fav_add(&g_all[arg]);
+                if (g_addFolder) {
+                    if (f >= 0 && g_fav[f].infolder == g_addFolder) fav_remove(f);
+                    else if (f >= 0 && !g_fav[f].fid) folder_put(f, g_addFolder);
+                    else if (fav_add(&g_all[arg])) folder_put(g_favN - 1, g_addFolder);
+                } else {
+                    if (f >= 0) fav_remove(f); else fav_add(&g_all[arg]);
+                }
                 save_settings();
                 redraw();
             } else launch(&g_all[arg]);
@@ -2621,6 +3078,7 @@ static int hit_test(int x, int y)
         RECT *r = &g_hit[i].r;
         if (x >= r->left && x < r->right && y >= r->top && y < r->bottom) {
             if (g_menu.on && g_hit[i].id != H_MENU && g_hit[i].id != H_MENU_BG) continue;
+            if (!g_menu.on && g_modalHit0 >= 0 && i < g_modalHit0) continue;   /* 폴더·이름 창 아래는 막음 */
             return i;
         }
     }
@@ -2636,13 +3094,13 @@ static void on_down(int x, int y)
     t_x0 = t_lx = x; t_y0 = t_ly = y;
     t_lt = GetTickCount();
     t_vel = 0;
-    t_scroll0 = g_scroll[g_scr];
+    t_scroll0 = (g_scr == SCR_HOME && g_folderOpen >= 0) ? g_fscroll : g_scroll[g_scr];
     t_hit = hit_test(x, y);
     g_keyMode = 0;
     SetCapture(g_hwnd);
     if (t_hit >= 0) {
         int id = g_hit[t_hit].id;
-        if (id == H_TILE || id == H_ROW || id == H_QWIFI || id == H_QBT || id == H_ADDTILE) SetTimer(g_hwnd, 3, 550, NULL);
+        if (id == H_TILE || id == H_ROW || id == H_QWIFI || id == H_QBT || id == H_ADDTILE || id == H_FAPP) SetTimer(g_hwnd, 3, 550, NULL);
     }
     redraw();
 }
@@ -2675,6 +3133,14 @@ static void fav_drop(void)
     from = g_fav[g_lift].pos;
     if (to == from) return;
     o = fav_at(to);
+    if (o >= 0 && g_fav[o].fid && !g_fav[g_lift].fid) {   /* 앱을 폴더 위에 놓으면 폴더에 넣기 */
+        wchar_t m[96];
+        folder_put(g_lift, g_fav[o].fid);
+        _snwprintf(m, 96, L"'%s' 폴더에 넣었어요", g_fav[o].name);
+        toast(m);
+        save_settings();
+        return;
+    }
     if (o >= 0) g_fav[o].pos = from;      /* 다른 아이콘이 있으면 자리 바꾸기 */
     g_fav[g_lift].pos = to;
     save_settings();
@@ -2704,6 +3170,13 @@ static void on_move(int x, int y)
     }
     if (!t_moved) return;
     now = GetTickCount();
+    if (g_namePick >= 0) return;
+    if (g_scr == SCR_HOME && g_folderOpen >= 0) {      /* 폴더 안 목록 위아래로 */
+        g_fscroll = t_scroll0 - dy;
+        t_lx = x; t_ly = y; t_lt = now;
+        redraw();
+        return;
+    }
     if (g_scr == SCR_HOME && t_y0 < H - NAV_H) {
         g_swipeX = dx;
         if (g_page == 0 && g_swipeX > 0) g_swipeX /= 3;
@@ -2741,8 +3214,26 @@ static void on_up(int x, int y)
             g_lift = -1;
             menu_open(g_fav[li].name, li);
             g_menu.hint = L"꾹 누른 채 끌면 원하는 칸으로 옮겨져요";
-            menu_item(M_FAV_EDIT, L"블럭 색·아이콘 바꾸기");
-            menu_item(M_FAV_REMOVE, L"홈에서 빼기");
+            if (g_fav[li].fid) {
+                menu_item(M_FOLDER_OPEN, L"열기");
+                menu_item(M_FOLDER_NAME, L"이름 바꾸기");
+                menu_item(M_FAV_EDIT, L"폴더 색 바꾸기");
+                menu_item(M_FOLDER_DEL, L"폴더 지우기");
+            } else {
+                static wchar_t put[3][48];
+                int k, np = 0;
+                menu_item(M_FOLDER_NEW, L"새 폴더 만들어 넣기");
+                for (k = 0; k < g_favN && np < 2; k++)
+                    if (g_fav[k].fid) {
+                        _snwprintf(put[np], 48, L"'%s' 폴더에 넣기", g_fav[k].name);
+                        put[np][47] = 0;
+                        menu_item(M_FOLDER_PUT, put[np]);
+                        g_menu.arg[g_menu.n - 1] = g_fav[k].fid;
+                        np++;
+                    }
+                menu_item(M_FAV_EDIT, L"블럭 색·아이콘 바꾸기");
+                menu_item(M_FAV_REMOVE, L"홈에서 빼기");
+            }
             menu_item(M_CANCEL, L"닫기");
         }
         t_hit = -1;
@@ -2794,6 +3285,9 @@ static int on_key(WPARAM k)
     if (k == VK_F2) { go(g_scr == SCR_RUN ? SCR_HOME : SCR_RUN); return 1; }
     if (k == VK_ESCAPE || k == VK_BACK) {
         if (g_menu.on) { g_menu.on = 0; redraw(); return 1; }
+        if (g_editWnd) { name_input_end(0); g_namePick = -1; return 1; }
+        if (g_namePick >= 0) { g_namePick = -1; redraw(); return 1; }
+        if (g_folderOpen >= 0) { g_folderOpen = -1; redraw(); return 1; }
         if (g_scr == SCR_WALL || (g_scr == SCR_EDIT && g_editIdx < 0)) { go(SCR_SET); return 1; }
         if (g_scr != SCR_HOME) { go(SCR_HOME); return 1; }
         return 1;
@@ -2871,6 +3365,7 @@ static void watch_today(void)
         g_scr = SCR_HOME;
         g_menu.on = 0;
         g_addMode = 0;
+        g_folderOpen = -1;
         SetForegroundWindow(g_hwnd);
         redraw();
     }
@@ -3103,7 +3598,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int show)
     else go(PREVIEW_SCR);
 #endif
 #else
-    g_hwnd = CreateWindowW(APP_CLASS, APP_TITLE, WS_VISIBLE,
+    g_hwnd = CreateWindowW(APP_CLASS, APP_TITLE, WS_VISIBLE | WS_CLIPCHILDREN,
                            wa.left, wa.top, wa.right - wa.left, wa.bottom - wa.top, NULL, NULL, hInst, NULL);
 #endif
     if (!g_hwnd) return 0;
