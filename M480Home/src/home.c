@@ -37,7 +37,7 @@
 
 #define APP_CLASS L"M480HomeWnd"
 #define APP_TITLE L"M480 홈"
-#define APP_VER   L"1.7"
+#define APP_VER   L"1.8"
 
 #ifndef VK_OFF
 #define VK_OFF 0xDF
@@ -91,7 +91,8 @@ typedef struct {
     int glyph;                /* 0 자동, -1 원래 아이콘, k: 내장 그림 k */
     int fid;                  /* >0: 이 칸은 폴더 (폴더 번호) */
     int infolder;             /* >0: 이 앱은 그 번호 폴더 안에 있음 (pos는 폴더 안 순서) */
-    int wid;                  /* >0: 이 칸은 위젯 (W_MUSIC..), 한 줄 전체를 차지, pos는 줄 첫 칸 */
+    int wid;                  /* >0: 이 칸은 위젯 (W_MUSIC..), pos는 위젯 왼쪽 칸 */
+    int wspan;                /* 위젯 가로 칸 수 (0: 줄 전체, 1: 작게, 2: 보통) */
     HICON sicon;              /* 작은 아이콘 (폴더 미리보기용) */
     int siconTried;
 } App;
@@ -161,7 +162,7 @@ static Hit g_hit[MAX_HIT];
 static int g_hitN;
 
 /* 꾹 누르면 나오는 메뉴 */
-enum { M_FAV_REMOVE = 1, M_FAV_EDIT, M_ADD_WIDGET, M_WIDGET_PICK, M_FOLDER_NEW, M_FOLDER_PUT, M_FOLDER_OUT, M_FOLDER_OPEN, M_FOLDER_NAME,
+enum { M_FAV_REMOVE = 1, M_FAV_EDIT, M_ADD_WIDGET, M_WIDGET_PICK, M_WIDGET_SIZE, M_FOLDER_NEW, M_FOLDER_PUT, M_FOLDER_OUT, M_FOLDER_OPEN, M_FOLDER_NAME,
        M_FOLDER_DEL, M_FOLDER_DELOK, M_ADD_APPS, M_ADD_FOLDER, M_ALL_ADD, M_ALL_REMOVE, M_RUN_CLOSE, M_WIFI_TOGGLE, M_WIFI_SET, M_BT_TOGGLE, M_BT_SET, M_CANCEL };
 static struct {
     int on, target;
@@ -526,9 +527,38 @@ static int fav_at(int pos)
     grid_dims(&c, &r);
     for (i = 0; i < g_favN; i++) {
         if (g_fav[i].infolder) continue;
-        if (g_fav[i].wid ? (pos >= g_fav[i].pos && pos < g_fav[i].pos + c) : g_fav[i].pos == pos) return i;
+        if (g_fav[i].wid) {
+            int sp = g_fav[i].wspan <= 0 || g_fav[i].wspan > c ? c : g_fav[i].wspan;
+            if (pos >= g_fav[i].pos && pos < g_fav[i].pos + sp) return i;
+        } else if (g_fav[i].pos == pos) return i;
     }
     return -1;
+}
+/* 위젯 가로 칸 수 (지금 칸 배치 기준) */
+static int wspan_of(const App *a)
+{
+    int c, r;
+    grid_dims(&c, &r);
+    return a->wspan <= 0 || a->wspan > c ? c : a->wspan;
+}
+/* pos부터 sp칸이 같은 줄에서 모두 비었나 (self는 비어 있다고 봄) */
+static int run_free(int pos, int sp, int self)
+{
+    int c, r, k, q;
+    grid_dims(&c, &r);
+    if (pos < 0 || pos % c + sp > c) return 0;
+    for (k = 0; k < sp; k++) {
+        q = fav_at(pos + k);
+        if (q >= 0 && q != self) return 0;
+        if (pos + k == g_set.addPos && g_set.addPos >= 0) return 0;
+    }
+    return 1;
+}
+static int find_run(int sp, int from, int self)
+{
+    int p = from < 0 ? 0 : from;
+    while (!run_free(p, sp, self)) p++;
+    return p;
 }
 static int first_free(int from)
 {
@@ -597,7 +627,8 @@ static void regrid(int oldGrid, int newGrid)
         int pg = g_fav[i].pos / (oc * orr), cell = g_fav[i].pos % (oc * orr), r = cell / oc, c = cell % oc;
         if (g_fav[i].infolder) continue;
         if (g_fav[i].wid) {
-            if (r < nr) g_fav[i].pos = pg * nc * nr + r * nc;
+            int sp = g_fav[i].wspan <= 0 || g_fav[i].wspan > nc ? nc : g_fav[i].wspan;
+            if (r < nr) g_fav[i].pos = pg * nc * nr + r * nc + (c + sp > nc ? nc - sp : c);
             else { g_fav[i].pos = -1000 - i; lost[nl++] = i; }
             continue;
         }
@@ -611,13 +642,9 @@ static void regrid(int oldGrid, int newGrid)
             if (o >= 0 && o != i && g_fav[o].wid) { g_fav[i].pos = -1000 - i; lost[nl++] = i; }
         }
     for (i = 0; i < nl; i++) {
-        if (g_fav[lost[i]].wid) {      /* 위젯은 빈 줄로 */
-            int p = 0, cc = nc, k, ok;
-            for (;; p += cc) {
-                for (ok = 1, k = 0; k < cc; k++) if (fav_at(p + k) >= 0) ok = 0;
-                if (ok) break;
-            }
-            g_fav[lost[i]].pos = p;
+        if (g_fav[lost[i]].wid) {      /* 위젯은 들어갈 빈자리로 */
+            g_fav[lost[i]].pos = -5000;
+            g_fav[lost[i]].pos = find_run(wspan_of(&g_fav[lost[i]]), 0, lost[i]);
         } else g_fav[lost[i]].pos = first_free(0);
     }
     if (g_set.addPos >= 0) {
@@ -771,8 +798,8 @@ static void save_settings(void)
                        L"today=%d\r\ngrid=%d\r\nclock24=%d\r\nwall=%d\r\nwalldim=%d\r\nwallpath=%s\r\naddpos=%d\r\nopacity=%d\r\nfavinit=2\r\n",
                        g_set.replaceToday, g_set.grid, g_set.clock24, g_set.wallType, g_set.wallDim, g_set.wallPath, g_set.addPos, g_set.opacity);
         else
-            _snwprintf(line, sizeof(line) / sizeof(wchar_t), L"fav=%d\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\r\n", g_fav[i].pos, g_fav[i].path, g_fav[i].key, g_fav[i].name,
-                       g_fav[i].color, g_fav[i].glyph, g_fav[i].fid, g_fav[i].infolder, g_fav[i].wid);
+            _snwprintf(line, sizeof(line) / sizeof(wchar_t), L"fav=%d\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\r\n", g_fav[i].pos, g_fav[i].path, g_fav[i].key, g_fav[i].name,
+                       g_fav[i].color, g_fav[i].glyph, g_fav[i].fid, g_fav[i].infolder, g_fav[i].wid, g_fav[i].wspan);
         n = WideCharToMultiByte(CP_UTF8, 0, line, -1, u8, sizeof(u8), NULL, NULL);
         if (n > 1) WriteFile(f, u8, n - 1, &wr, NULL);
     }
@@ -815,10 +842,10 @@ static int load_settings(void)
         else if (!wcsncmp(line, L"favinit=", 8)) inited = 1;
         else if (!wcsncmp(line, L"fav=", 4) && g_favN < MAX_FAV) {
             /* 1.1: fav=칸<TAB>경로<TAB>키<TAB>이름   1.0: fav=경로<TAB>키<TAB>이름 */
-            wchar_t *f[9], *q = line + 4;
+            wchar_t *f[10], *q = line + 4;
             int nf = 0;
             App *ap;
-            while (nf < 9) {
+            while (nf < 10) {
                 f[nf++] = q;
                 q = wcschr(q, L'\t');
                 if (!q) break;
@@ -836,6 +863,7 @@ static int load_settings(void)
                 ap->infolder = (int)wcstol(f[7], NULL, 10);
             }
             if (nf >= 9) ap->wid = (int)wcstol(f[8], NULL, 10);
+            if (nf >= 10) ap->wspan = (int)wcstol(f[9], NULL, 10);
             if (nf >= 4) {
                 ap->pos = (int)wcstol(f[0], NULL, 10);
                 f[0] = f[1]; f[1] = f[2]; f[2] = f[3];
@@ -1864,6 +1892,7 @@ static const wchar_t *WIDGET_NAME[W_N] = { L"", L"음악", L"배터리", L"시�
 /* 음악: M480 뮤직이 HKCU\Software\M480Music\Now 에 적어 둔 것을 읽음 */
 static struct {
     int running, state;
+    int haveKey;            /* M480 뮤직 2.6 이상이 알려 주고 있음 */
     wchar_t title[96], artist[64];
     DWORD pos, dur, stamp;
 } g_mus;
@@ -1875,7 +1904,9 @@ static void read_music(void)
     HWND h = FindWindowW(L"M480MusicWnd", NULL);
     g_mus.running = h != NULL;
     g_mus.state = 0;
+    g_mus.haveKey = 0;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\M480Music\\Now", 0, 0, &k) == ERROR_SUCCESS) {
+        g_mus.haveKey = 1;
         DWORD v, t, sz;
         sz = sizeof(v); if (RegQueryValueExW(k, L"State", NULL, &t, (BYTE *)&v, &sz) == ERROR_SUCCESS) g_mus.state = (int)v;
         sz = sizeof(v); if (RegQueryValueExW(k, L"Pos", NULL, &t, (BYTE *)&v, &sz) == ERROR_SUCCESS) g_mus.pos = v;
@@ -1890,7 +1921,7 @@ static void read_music(void)
     }
     if (!g_mus.running) g_mus.state = 0;
 #ifdef PREVIEW_W
-    g_mus.running = 1; g_mus.state = 1; wcscpy(g_mus.title, L"夜に駆ける"); wcscpy(g_mus.artist, L"YOASOBI");
+    g_mus.running = 1; g_mus.state = 1; g_mus.haveKey = 1; wcscpy(g_mus.title, L"夜に駆ける"); wcscpy(g_mus.artist, L"YOASOBI");
     g_mus.pos = 95000; g_mus.dur = 261000; g_mus.stamp = GetTickCount();
 #endif
 }
@@ -1978,23 +2009,40 @@ static int any_widget(void) { return has_widget(W_MUSIC) || has_widget(W_BATT) |
 /* 빈 줄 찾아서 위젯 놓기 */
 static int widget_add(int type)
 {
-    int c, r, p, k, ok;
+    int k;
     App *a;
     if (type <= 0 || type >= W_N || g_favN >= MAX_FAV) return -1;
     for (k = 0; k < g_favN; k++) if (g_fav[k].wid == type) return -2;
-    grid_dims(&c, &r);
-    for (p = 0;; p += c) {
-        for (ok = 1, k = 0; k < c; k++) if (fav_at(p + k) >= 0 || p + k == add_pos()) ok = 0;
-        if (ok) break;
-    }
     a = &g_fav[g_favN];
     memset(a, 0, sizeof(*a));
     a->wid = type;
+    a->wspan = 2;                               /* 처음엔 '보통' (2칸) */
     _snwprintf(a->key, MAX_PATH, L"widget:%d", type);
     wcscpy(a->name, WIDGET_NAME[type]);
-    a->pos = p;
+    a->pos = -5000;
     g_favN++;
+    a->pos = find_run(wspan_of(a), 0, g_favN - 1);
     return g_favN - 1;
+}
+
+/* 위젯 크기 바꾸기: 1 작게, 2 보통, 0 크게(줄 전체). 자리가 모자라면 들어갈 곳으로 옮김 */
+static void widget_resize(int idx, int span)
+{
+    App *a = &g_fav[idx];
+    int c, r, old = a->wspan, sp, start;
+    grid_dims(&c, &r);
+    a->wspan = span;
+    sp = wspan_of(a);
+    start = a->pos - a->pos % c + (a->pos % c + sp > c ? c - sp : a->pos % c);   /* 같은 줄 안에서 맞춤 */
+    if (run_free(start, sp, idx)) a->pos = start;
+    else {
+        int k, row = a->pos - a->pos % c;
+        /* 같은 줄 다른 자리 */
+        for (k = 0; k + sp <= c; k++) if (run_free(row + k, sp, idx)) break;
+        if (k + sp <= c) a->pos = row + k;
+        else { a->pos = -5000; a->pos = find_run(sp, 0, idx); }
+    }
+    (void)old;
 }
 
 /* 작은 그림: 재생·일시정지·이전·다음 */
@@ -2041,6 +2089,7 @@ static void widget_button(int cx, int cy, int r, int idx, int b, COLORREF bg, in
 static void draw_widget(App *a, int idx, int x, int y, int w, int h, int live)
 {
     int al = OPA[g_set.opacity % 5], sh = g_shadow;
+    int mode = w < S(118) ? 0 : w < S(250) ? 1 : 2;   /* 0 작게(1칸), 1 보통, 2 크게 */
     COLORREF bg = a->color > 0 && a->color <= N_BLOCK ? BLOCK[a->color - 1].c : RGB(26, 26, 32);
     COLORREF fg = is_light(bg) && al > 150 ? RGB(28, 28, 32) : C_TEXT, sub = is_light(bg) && al > 150 ? RGB(70, 70, 78) : RGB(205, 205, 212);
     ablend(x, y, w, h, S(12), bg, al);
@@ -2049,12 +2098,25 @@ static void draw_widget(App *a, int idx, int x, int y, int w, int h, int live)
     switch (a->wid) {
     case W_MUSIC: {
         int sq = h - S(14), r = S(14), cyb = y + h / 2, nx, px, vx, tx, tw;
+        const wchar_t *hint = !g_mus.running ? L"▶ 누르면 재생" : !g_mus.haveKey ? L"▶ 누르면 다시 켜기" : L"멈춤";
+        if (mode == 0) {                       /* 작게: 큰 재생 단추 + 곡 이름 */
+            int pr = (h - S(22)) / 2 > S(18) ? S(18) : (h - S(22)) / 2, pcx = x + w / 2, pcy = y + S(4) + pr + S(2);
+            if (live) widget_button(pcx, pcy, pr, idx, 1, C_ACCENT, 255);
+            else circle(pcx, pcy, pr, C_ACCENT);
+            if (g_mus.state == 1) glyph_pause(pcx, pcy, pr / 2, C_TEXT); else glyph_play(pcx, pcy, pr / 2, C_TEXT);
+            text(fSmall, fg, x + S(3), y + h - S(18), w - S(6), S(16),
+                 g_mus.running && g_mus.title[0] ? g_mus.title : (g_mus.running && !g_mus.haveKey ? L"다시 켜기" : L"음악"), 1);
+            break;
+        }
+        if (mode == 1) sq = 0;                 /* 보통: 앨범 그림 빼고 이전 단추도 뺌 */
         if (sq > S(50)) sq = S(50);
         if (r > (h - S(18)) / 2) r = (h - S(18)) / 2;
-        rrect(x + S(7), y + (h - sq) / 2, sq, sq, sq / 4, RGB(220, 60, 90));
-        draw_glyph(G_MUSIC, x + S(7), y + (h - sq) / 2, sq, C_TEXT);
-        nx = x + w - S(8) - r; px = nx - r * 2 - S(8); vx = px - r * 2 - S(8);
-        tx = x + S(7) + sq + S(8); tw = vx - r - S(6) - tx;
+        if (sq) {
+            rrect(x + S(7), y + (h - sq) / 2, sq, sq, sq / 4, RGB(220, 60, 90));
+            draw_glyph(G_MUSIC, x + S(7), y + (h - sq) / 2, sq, C_TEXT);
+        }
+        nx = x + w - S(8) - r; px = nx - r * 2 - S(8); vx = mode == 1 ? px : px - r * 2 - S(8);
+        tx = x + S(7) + (sq ? sq + S(8) : S(3)); tw = (mode == 1 ? px : vx) - r - S(6) - tx;
         if (g_mus.running && g_mus.title[0]) {
             text(fBold, fg, tx, y + S(6), tw, S(18), g_mus.title, 0);
             text(fSmall, sub, tx, y + S(25), tw, S(16), g_mus.artist[0] ? g_mus.artist : L"M480 뮤직", 0);
@@ -2066,14 +2128,14 @@ static void draw_widget(App *a, int idx, int x, int y, int w, int h, int live)
             }
         } else {
             text(fBold, fg, tx, y + S(6), tw, S(18), L"M480 뮤직", 0);
-            text(fSmall, sub, tx, y + S(25), tw, S(16), g_mus.running ? L"멈춤" : L"▶ 누르면 재생", 0);
+            text(fSmall, g_mus.running && !g_mus.haveKey ? C_WARN : sub, tx, y + S(25), tw, S(16), hint, 0);
         }
         if (live) {
-            widget_button(vx, cyb, r, idx, 3, RGB(70, 72, 82), al);
+            if (mode == 2) widget_button(vx, cyb, r, idx, 3, RGB(70, 72, 82), al);
             widget_button(px, cyb, r + S(2), idx, 1, C_ACCENT, 255);
             widget_button(nx, cyb, r, idx, 2, RGB(70, 72, 82), al);
         }
-        glyph_skip(vx, cyb, r / 2, -1, C_TEXT);
+        if (mode == 2) glyph_skip(vx, cyb, r / 2, -1, C_TEXT);
         if (g_mus.state == 1) glyph_pause(px, cyb, r / 2, C_TEXT); else glyph_play(px, cyb, r / 2, C_TEXT);
         glyph_skip(nx, cyb, r / 2, 1, C_TEXT);
         break;
@@ -2083,6 +2145,23 @@ static void draw_widget(App *a, int idx, int x, int y, int w, int h, int live)
         int lv = g_batt < 0 ? 0 : g_batt, rx = x + S(100), rw = x + w - S(10) - rx;
         COLORREF bc = g_charging ? C_OK : lv <= 15 ? C_BAD : lv <= 30 ? C_WARN : C_OK;
         if (g_batt >= 0) _snwprintf(t, 16, L"%d%%", g_batt); else wcscpy(t, L"--");
+        if (mode < 2) {                        /* 작게·보통: 백분율 + 막대 + 상태 한 줄 */
+            text(mode == 0 ? fHead : fClock, fg, x + S(6), y + S(2), w - S(12), h - S(24), t, mode == 0 ? 1 : 0);
+            bar(x + S(8), y + h - S(20), w - S(16), S(6), lv, bc);
+            if (mode == 1) {
+                if (g_charging) wcscpy(l1, g_batt >= 100 ? L"완전 충전" : L"충전 중");
+                else if (g_battLife != 0xFFFFFFFF && g_battLife > 0 && g_battLife < 100 * 3600)
+                    _snwprintf(l1, 48, L"%lu시간 %lu분", (unsigned long)(g_battLife / 3600), (unsigned long)(g_battLife / 60 % 60));
+                else if (g_bVolt > 0) _snwprintf(l1, 48, L"%d.%02dV", g_bVolt / 1000, g_bVolt % 1000 / 10);
+                else l1[0] = 0;
+                text(fSmall, g_charging ? C_OK : sub, x + S(90), y + S(6), w - S(96), S(16), l1, 2);
+                if (g_bTemp > -10000) {
+                    _snwprintf(l2, 64, L"%d.%d°C", g_bTemp / 10, (g_bTemp < 0 ? -g_bTemp : g_bTemp) % 10);
+                    text(fSmall, sub, x + S(90), y + S(22), w - S(96), S(16), l2, 2);
+                }
+            } else if (g_charging) circle(x + w - S(9), y + S(9), S(3), C_OK);
+            break;
+        }
         text(fClock, fg, x + S(10), y, S(90), h, t, 0);
         bar(rx, y + S(9), rw, S(10), lv, bc);
         if (g_batt < 0) wcscpy(l1, L"배터리 정보 없음");
@@ -2107,6 +2186,13 @@ static void draw_widget(App *a, int idx, int x, int y, int w, int h, int live)
         GetLocalTime(&st);
         if (g_set.clock24) _snwprintf(t, 16, L"%02d:%02d", st.wHour, st.wMinute);
         else _snwprintf(t, 16, L"%d:%02d", st.wHour % 12 ? st.wHour % 12 : 12, st.wMinute);
+        if (mode < 2) {
+            text(mode == 0 ? fHead : fClock, fg, x + S(4), y + S(2), w - S(8), h - S(22), t, 1);
+            _snwprintf(d, 32, mode == 0 ? L"%d/%d %s" : L"%d월 %d일 %s", st.wMonth, st.wDay,
+                       mode == 0 ? (const wchar_t *)(L"일\0월\0화\0수\0목\0금\0토" + (st.wDayOfWeek % 7) * 2) : wd[st.wDayOfWeek % 7]);
+            text(fSmall, sub, x + S(4), y + h - S(20), w - S(8), S(16), d, 1);
+            break;
+        }
         cw = text(fClock, fg, x + S(12), y, S(120), h, t, 0);
         _snwprintf(d, 32, L"%d년 %d월 %d일", st.wYear, st.wMonth, st.wDay);
         text(fBold, fg, x + S(24) + cw, y + h / 2 - S(19), w - cw - S(32), S(18), d, 0);
@@ -2122,6 +2208,28 @@ static void draw_widget(App *a, int idx, int x, int y, int w, int h, int live)
         ms.dwLength = sizeof(ms);
         GlobalMemoryStatus(&ms);
         used = ms.dwTotalPhys ? (int)((ms.dwTotalPhys - ms.dwAvailPhys) / (ms.dwTotalPhys / 100 + 1)) : 0;
+        if (mode < 2) {
+            if (mode == 0) {
+                _snwprintf(l1, 64, L"%luMB", (unsigned long)(ms.dwAvailPhys >> 20));
+                text(fHead, fg, x + S(4), y + S(4), w - S(8), S(24), l1, 1);
+                text(fSmall, sub, x + S(4), y + S(26), w - S(8), S(14), L"남은 메모리", 1);
+                bar(x + S(8), y + h - S(14), w - S(16), S(6), used, used > 85 ? C_BAD : used > 70 ? C_WARN : C_OK);
+            } else {
+                int bw2 = S(50);
+                _snwprintf(l1, 64, L"남은 %luMB", (unsigned long)(ms.dwAvailPhys >> 20));
+                text(fBold, fg, x + S(8), y + S(6), w - bw2 - S(20), S(18), l1, 0);
+                _snwprintf(l1, 64, L"켜진 앱 %d개", g_runN);
+                text(fSmall, sub, x + S(8), y + S(25), w - bw2 - S(20), S(16), l1, 0);
+                bar(x + S(8), y + h - S(14), w - bw2 - S(24), S(6), used, used > 85 ? C_BAD : used > 70 ? C_WARN : C_OK);
+                if (live) {
+                    int bx = x + w - S(8) - bw2, by = y + (h - S(32)) / 2;
+                    rrect(bx, by, bw2, S(32), S(8), pressed(H_WBTN, idx * 8 + 1) ? C_PRESS : C_ACCENT);
+                    text(fBold, C_TEXT, bx, by, bw2, S(32), L"정리", 1);
+                    hit_add(bx - S(4), y, bw2 + S(8), h, H_WBTN, idx * 8 + 1);
+                }
+            }
+            break;
+        }
         text(fBold, fg, x + S(10), y + S(5), tw, S(18), L"메모리", 0);
         bar(x + S(10), y + S(26), tw, S(9), used, used > 85 ? C_BAD : used > 70 ? C_WARN : C_OK);
         _snwprintf(l1, 64, L"남은 %luMB / %luMB · 켜진 앱 %d개", (unsigned long)(ms.dwAvailPhys >> 20),
@@ -2139,12 +2247,22 @@ static void draw_widget(App *a, int idx, int x, int y, int w, int h, int live)
     case W_STORE: {
         wchar_t a1[16], a2[16], l[64];
         int tw = w - S(20), lh = (h - S(10)) / 2, k;
+        if (mode == 0) {
+            ULARGE_INTEGER fr = g_cardRoot[0] ? g_cardFree : g_intFree, to = g_cardRoot[0] ? g_cardTotal : g_intTotal;
+            int pct = to.QuadPart ? (int)(100 - fr.QuadPart * 100 / to.QuadPart) : 0;
+            fmt_size(a1, 16, fr);
+            text(fBold, fg, x + S(4), y + S(6), w - S(8), S(20), a1, 1);
+            text(fSmall, sub, x + S(4), y + S(26), w - S(8), S(14), g_cardRoot[0] ? L"카드 남음" : L"내장 남음", 1);
+            bar(x + S(8), y + h - S(14), w - S(16), S(6), pct, pct > 90 ? C_BAD : pct > 75 ? C_WARN : RGB(70, 160, 230));
+            break;
+        }
         for (k = 0; k < 2; k++) {
             ULARGE_INTEGER fr = k ? g_intFree : g_cardFree, to = k ? g_intTotal : g_cardTotal;
             int yy = y + S(5) + k * lh, pct = to.QuadPart ? (int)(100 - fr.QuadPart * 100 / to.QuadPart) : 0;
             if (!k && !g_cardRoot[0]) { text(fSmall, sub, x + S(10), yy, tw, S(16), L"메모리카드 없음", 0); continue; }
             fmt_size(a1, 16, fr); fmt_size(a2, 16, to);
-            _snwprintf(l, 64, L"%s  %s 남음 / %s", k ? L"내장" : L"메모리카드", a1, a2);
+            if (mode == 1) _snwprintf(l, 64, L"%s %s 남음", k ? L"내장" : L"카드", a1);
+            else _snwprintf(l, 64, L"%s  %s 남음 / %s", k ? L"내장" : L"메모리카드", a1, a2);
             text(fSmall, fg, x + S(10), yy, tw, S(16), l, 0);
             bar(x + S(10), yy + S(17), tw, S(7), pct, pct > 90 ? C_BAD : pct > 75 ? C_WARN : RGB(70, 160, 230));
         }
@@ -2190,6 +2308,21 @@ static void widget_button_do(int idx, int b)
     a = &g_fav[idx];
     if (a->wid == W_MUSIC) {
         HWND h = FindWindowW(L"M480MusicWnd", NULL);
+        if (h && !g_mus.haveKey) {
+            /* 예전 M480 뮤직(2.5 이하)이 켜져 있음: 끄고 새로 켜서 재생 (다시 켜도 그대로면 업데이트 안내) */
+            static DWORD restartAt;
+            if (restartAt && GetTickCount() - restartAt < 120000) {
+                toast(L"M480 뮤직 2.6을 설치해 주세요 (내 파일함 > M480Music)");
+                redraw();
+                return;
+            }
+            restartAt = GetTickCount();
+            PostMessageW(h, WM_CLOSE, 0, 0);
+            toast(L"M480 뮤직을 다시 켜는 중…");
+            SetTimer(g_hwnd, 11, 1800, NULL);
+            redraw();
+            return;
+        }
         if (h) {
             PostMessageW(h, WM_MUSIC_REMOTE, b, 0);
             if (b == 1) g_mus.state = g_mus.state == 1 ? 2 : 1;   /* 바로 바뀐 것처럼 보이게 */
@@ -2250,18 +2383,19 @@ static void paint_home(void)
             int x = ox + S(4) + (i % cols) * gw, y = top + (i / cols) * gh;
             int bx = x + (gw - badge) / 2, by = y + (gh - badge - S(16)) / 2;
             int liftW = g_dragging && g_lift >= 0 && g_lift < g_favN && g_fav[g_lift].wid;
-            if (idx >= 0 && g_fav[idx].wid) {          /* 위젯: 줄 첫 칸에서 줄 전체를 그림 */
-                if (i % cols == 0 && !(g_dragging && idx == g_lift)) {
-                    if (idx == g_lift && !g_dragging) ablend(x, y, gw * cols, gh, S(12), C_PRESS, 170);
-                    draw_widget(&g_fav[idx], idx, x + S(2), y + S(2), gw * cols - S(4), gh - S(4), pg == g_page && !g_dragging);
+            int lsp = liftW ? wspan_of(&g_fav[g_lift]) : 1;
+            int hstart = g_hover >= 0 ? g_hover - (g_hover % cols + lsp > cols ? g_hover % cols + lsp - cols : 0) : -1;
+            if (liftW && pos == hstart && pg == g_page)  /* 위젯을 놓을 자리 표시 */
+                frame(x + S(1), y + S(1), gw * lsp - S(2), gh - S(2), S(12), S(2), C_ACCENT);
+            if (idx >= 0 && g_fav[idx].wid) {          /* 위젯: 왼쪽 칸에서 가로 칸 수만큼 그림 */
+                int sp = wspan_of(&g_fav[idx]);
+                if (pos == g_fav[idx].pos && !(g_dragging && idx == g_lift)) {
+                    if (idx == g_lift && !g_dragging) ablend(x, y, gw * sp, gh, S(12), C_PRESS, 170);
+                    draw_widget(&g_fav[idx], idx, x + S(2), y + S(2), gw * sp - S(4), gh - S(4), pg == g_page && !g_dragging);
                 }
-                if (liftW && g_hover >= 0 && pos == g_hover - g_hover % cols && pg == g_page)
-                    frame(x + S(1), y + S(1), gw * cols - S(2), gh - S(2), S(12), S(2), C_ACCENT);
                 continue;
             }
-            if (liftW) {                                 /* 위젯을 끌 때는 줄 전체 표시 */
-                if (i % cols == 0 && g_hover >= 0 && pos == g_hover - g_hover % cols && pg == g_page)
-                    frame(x + S(1), y + S(1), gw * cols - S(2), gh - S(2), S(12), S(2), C_ACCENT);
+            if (liftW) {
             } else if (g_dragging && pos == g_hover)
                 frame(x + S(3), y + S(3), gw - S(6), gh - S(6), S(10), S(2), C_ACCENT);
             if (g_keyMode && g_focus == pos && g_scr == SCR_HOME && !g_menu.on && g_lift < 0)
@@ -2305,9 +2439,11 @@ static void paint_home(void)
         if (g_dx < S(18) || g_dx > W - S(18)) fill(g_dx < S(18) ? 0 : W - S(4), top, S(4), bottom - top, C_ACCENT);
     }
     if (g_dragging && g_lift >= 0 && g_lift < g_favN && g_fav[g_lift].wid) {
-        int ww = gw * cols - S(16), wh = gh - S(8);
-        draw_widget(&g_fav[g_lift], g_lift, S(8), g_dy - wh / 2 - S(10), ww, wh, 0);
-        frame(S(8), g_dy - wh / 2 - S(10), ww, wh, S(12), S(2), C_TEXT);
+        int ww = gw * wspan_of(&g_fav[g_lift]) - S(8), wh = gh - S(8), wx = g_dx - ww / 2;
+        if (wx < S(2)) wx = S(2);
+        if (wx + ww > W - S(2)) wx = W - S(2) - ww;
+        draw_widget(&g_fav[g_lift], g_lift, wx, g_dy - wh / 2 - S(10), ww, wh, 0);
+        frame(wx, g_dy - wh / 2 - S(10), ww, wh, S(12), S(2), C_TEXT);
         if (g_dx < S(18) || g_dx > W - S(18)) fill(g_dx < S(18) ? 0 : W - S(4), top, S(4), bottom - top, C_ACCENT);
     } else if (g_dragging && g_lift >= 0 && g_lift < g_favN) {
         int b2 = badge + S(8), bx = g_dx - b2 / 2, by = g_dy - b2 / 2 - S(14);
@@ -3278,7 +3414,7 @@ static void menu_do(int i)
         static wchar_t lab[W_N][40];
         int k;
         menu_open(L"위젯 넣기", 0);
-        g_menu.hint = L"위젯은 홈 한 줄을 차지해요 (꾹 눌러 끌면 옮겨짐)";
+        g_menu.hint = L"넣은 뒤 꾹 눌렀다 떼면 크기(작게·보통·크게)를 바꿀 수 있어요";
         for (k = 1; k < W_N; k++) {
             _snwprintf(lab[k], 40, has_widget(k) ? L"%s (이미 있음)" : L"%s", WIDGET_NAME[k]);
             menu_item(M_WIDGET_PICK, lab[k]);
@@ -3288,6 +3424,13 @@ static void menu_do(int i)
         redraw();
         return;
     }
+    case M_WIDGET_SIZE:
+        if (t >= 0 && t < g_favN && g_fav[t].wid) {
+            widget_resize(t, g_menu.arg[i]);
+            g_page = g_fav[t].pos / per_page();
+            save_settings();
+        }
+        break;
     case M_WIDGET_PICK: {
         int w = widget_add(g_menu.arg[i]);
         if (w == -2) toast(L"이미 홈에 있어요");
@@ -3566,23 +3709,28 @@ static void fav_drop(void)
     }
     if (to < 0 || g_lift < 0 || g_lift >= g_favN) return;
     from = g_fav[g_lift].pos;
-    if (g_fav[g_lift].wid) {                 /* 위젯: 줄 단위로 옮김, 그 줄에 있던 것은 원래 줄로 */
-        int c = g_gCols, rs = to - to % c, k, moved[16], nm = 0;
-        if (rs == from) return;
-        for (k = 0; k < c; k++) {
-            int q = fav_at(rs + k), j, dup = 0;
+    if (g_fav[g_lift].wid) {                 /* 위젯: 놓은 자리로, 그 자리에 있던 것들은 빈칸으로 */
+        int c = g_gCols, sp = wspan_of(&g_fav[g_lift]), start, k, moved[16], nm = 0;
+        start = to - (to % c + sp > c ? to % c + sp - c : 0);
+        if (start == from) return;
+        for (k = 0; k < sp; k++) {
+            int q = fav_at(start + k), j, dup = 0;
             if (q < 0 || q == g_lift) continue;
             for (j = 0; j < nm; j++) if (moved[j] == q) dup = 1;
-            if (dup || nm >= 16) continue;
-            moved[nm++] = q;
+            if (!dup && nm < 16) moved[nm++] = q;
         }
-        for (k = 0; k < nm; k++) {
+        for (k = 0; k < nm; k++) g_fav[moved[k]].pos = -6000 - k;     /* 잠깐 뺌 */
+        if (g_set.addPos >= start && g_set.addPos < start + sp) g_set.addPos = -1;
+        g_fav[g_lift].pos = start;
+        for (k = 0; k < nm; k++) {                                     /* 위젯이 있던 곳부터 빈자리 찾기 */
             int q = moved[k];
-            if (g_fav[q].wid) g_fav[q].pos = from;
-            else g_fav[q].pos = from + (g_fav[q].pos - rs);
+            if (g_fav[q].wid) g_fav[q].pos = find_run(wspan_of(&g_fav[q]), from - from % c, q);
+            else {
+                int p = from;
+                while (fav_at(p) >= 0 || p == g_set.addPos) p++;
+                g_fav[q].pos = p;
+            }
         }
-        if (g_set.addPos >= rs && g_set.addPos < rs + c) g_set.addPos = from + (g_set.addPos - rs);
-        g_fav[g_lift].pos = rs;
         save_settings();
         return;
     }
@@ -3671,6 +3819,15 @@ static void on_up(int x, int y)
             menu_open(g_fav[li].name, li);
             g_menu.hint = L"꾹 누른 채 끌면 원하는 칸으로 옮겨져요";
             if (g_fav[li].wid) {
+                {
+                    int sp = g_fav[li].wspan;
+                    menu_item(M_WIDGET_SIZE, sp == 1 ? L"크기: 작게 (지금)" : L"크기: 작게 (1칸)");
+                    g_menu.arg[g_menu.n - 1] = 1;
+                    menu_item(M_WIDGET_SIZE, sp == 2 ? L"크기: 보통 (지금)" : L"크기: 보통 (2칸)");
+                    g_menu.arg[g_menu.n - 1] = 2;
+                    menu_item(M_WIDGET_SIZE, sp <= 0 ? L"크기: 크게 (지금)" : L"크기: 크게 (한 줄)");
+                    g_menu.arg[g_menu.n - 1] = 0;
+                }
                 menu_item(M_FAV_EDIT, L"위젯 색 바꾸기");
                 menu_item(M_FAV_REMOVE, L"위젯 빼기");
             } else if (g_fav[li].fid) {
@@ -3941,6 +4098,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             KillTimer(hwnd, 9);
             read_music();
             redraw();
+        } else if (wp == 11) {            /* 예전 뮤직을 끈 뒤 새로 켜서 재생 */
+            int k;
+            KillTimer(hwnd, 11);
+            if (FindWindowW(L"M480MusicWnd", NULL)) { toast(L"M480 뮤직이 안 꺼져요. 뮤직에서 직접 끄고 다시 켜 주세요"); redraw(); }
+            else for (k = 0; k < g_favN; k++) if (g_fav[k].wid == W_MUSIC) { widget_button_do(k, 1); break; }
         } else if (wp == 10) {             /* 위젯에서 음악을 켠 뒤 홈으로 돌아오기 */
             KillTimer(hwnd, 10);
             SetForegroundWindow(hwnd);
