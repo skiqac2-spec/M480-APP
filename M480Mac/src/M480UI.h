@@ -87,7 +87,13 @@ LOCALVAR ui5b m480_cnt4[256];
 LOCALVAR blnr m480_zoom = falseblnr;
 
 /* read by MOUSEMDV.c: hide the Mac pointer (the phone shows its own) */
-GLOBALVAR blnr M480HideMacCursor = falseblnr;
+/*
+	On the M480 the optical pad draws the phone's own pointer and only
+	sends a tap where it is (no movement in between, checked with the
+	input check screen), so a Mac pointer would just sit at the last tap.
+	Hidden by default; long press on [속도] shows it again.
+*/
+GLOBALVAR blnr M480HideMacCursor = trueblnr;
 
 LOCALVAR POINT m480_lastCur = {-10000, -10000};
 LOCALVAR POINT m480_ourCur = {-10000, -10000};
@@ -897,6 +903,9 @@ LOCALPROC M480_DrawBar(void)
 					_tcscpy(sub, TEXT("최대"));
 					break;
 			}
+			if (! M480HideMacCursor) {
+				_tcscat(sub, TEXT(" +포인터"));
+			}
 		}
 
 		if (sub[0]) {
@@ -1690,7 +1699,16 @@ LOCALFUNC blnr M480_Touch(UINT msg, LPARAM lparam)
 				if ((hot >= 0)
 					&& (hot == M480_ButtonAt(x - m480_xoff, y - m480_yoff)))
 				{
-					if ((m480_kZoom == hot)
+					if ((m480_kSpeed == hot)
+						&& (GetTickCount() - m480_barDownTime > 1200))
+					{
+						/* long press: Mac pointer on/off */
+						M480HideMacCursor = ! M480HideMacCursor;
+						M480_DiagAdd(M480HideMacCursor
+							? TEXT("맥 포인터 숨김") : TEXT("맥 포인터 보임"),
+							0, 0, 0);
+						M480_DrawBar();
+					} else if ((m480_kZoom == hot)
 						&& (GetTickCount() - m480_barDownTime > 1200))
 					{
 						/* long press: input check screen on/off */
