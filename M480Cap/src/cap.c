@@ -25,7 +25,7 @@
 #define FLOAT_CLASS L"M480CapFloat"
 #define TOAST_CLASS L"M480CapToast"
 #define APP_TITLE   L"캡처·녹화"
-#define APP_VER     L"1.3"
+#define APP_VER     L"1.4"
 
 #define WM_SHOWME   (WM_APP + 1)
 #define WM_RECDONE  (WM_APP + 2)
@@ -158,9 +158,10 @@ typedef struct {
     int fl_col;     /* 접힘 */
     int fl_side;    /* 1 오른쪽, 0 왼쪽 */
     int key_shot, key_rec;
+    int sscale;     /* 사진 크기: 0 원본, 1 2배, 2 3배 (점을 그대로 키움) */
     wchar_t dir[MAX_PATH];   /* 사용자가 고른 저장 폴더 (비면 자동) */
 } Settings;
-static Settings g_set = {0, 0, 0, 1, 0, 2, 1, 1, -1, -1, 0, 1, 0, 0, L""};
+static Settings g_set = {0, 0, 0, 1, 0, 2, 1, 1, -1, -1, 0, 1, 0, 0, 0, L""};
 static const int DELAYS[4] = {0, 3, 5, 10};
 static const int FPSS[3] = {5, 10, 15};
 
@@ -193,7 +194,7 @@ enum {
     B_SHOT = 1, B_REC, B_FLOAT, B_GAL, B_SET, B_HIDE, B_QUIT, B_BACK,
     B_S_FMT, B_S_DELAY, B_S_SIZE, B_S_FPS, B_S_QUAL, B_S_MIC, B_S_FLHIDE, B_S_KSHOT, B_S_KREC,
     B_G_REFRESH, B_V_PREV, B_V_NEXT, B_V_DEL, B_V_PLAY, B_V_BAR,
-    B_S_DIR, B_D_UP, B_D_NEW, B_D_OK,
+    B_S_DIR, B_D_UP, B_D_NEW, B_D_OK, B_S_SCALE,
     B_ITEM = 100, B_DIR = 1000
 };
 
@@ -213,6 +214,7 @@ static void save_settings(void)
             g_set.fmt, g_set.delay, g_set.size, g_set.fps, g_set.qual, g_set.mic, g_set.fl_on, g_set.fl_hide,
             g_set.fl_x, g_set.fl_y, g_set.fl_col, g_set.fl_side, g_set.key_shot, g_set.key_rec);
     /* 폴더 경로는 한글이 있을 수 있어 UTF-16 글자를 16진수로 */
+    fprintf(f, "shot_scale=%d\r\n", g_set.sscale);
     fprintf(f, "dir=");
     for (i = 0; g_set.dir[i]; i++) fprintf(f, "%04X", (unsigned)g_set.dir[i]);
     fprintf(f, "\r\n");
@@ -241,6 +243,7 @@ static void load_settings(void)
         else if (!strcmp(line, "float_hide")) g_set.fl_hide = v & 1;
         else if (!strcmp(line, "float_x")) g_set.fl_x = v;
         else if (!strcmp(line, "float_y")) g_set.fl_y = v;
+        else if (!strcmp(line, "shot_scale")) g_set.sscale = v >= 0 && v <= 2 ? v : 0;
         else if (!strcmp(line, "float_col")) g_set.fl_col = v & 1;
         else if (!strcmp(line, "float_side")) g_set.fl_side = v & 1;
         else if (!strcmp(line, "dir")) {
@@ -408,28 +411,32 @@ static int write_file(const wchar_t *path, const void *data, DWORD len)
 static int save_shot(wchar_t *path)
 {
     Grab g;
-    int ok = 0;
+    int ok = 0, k = g_set.sscale + 1;
     if (!grab_init(&g)) return 0;
     grab_now(&g);
     if (g_set.fmt == 0) {
-        unsigned char *rgb = (unsigned char *)malloc((size_t)g.w * g.h * 3);
+        int w = g.w, h = g.h, ow = w * k, oh = h * k;
+        unsigned char *rgb = (unsigned char *)malloc((size_t)ow * oh * 3);
         if (rgb) {
-            int x, y, w = g.w, h = g.h;
+            int x, y, i;
             size_t len = 0;
             void *png;
-            for (y = 0; y < g.h; y++) {
-                const unsigned short *s = g.px + y * g.stride;
-                unsigned char *d = rgb + (size_t)y * g.w * 3;
-                for (x = 0; x < g.w; x++) {
-                    unsigned p = s[x];
-                    d[0] = (unsigned char)((((p >> 11) & 31) * 527 + 23) >> 6);
-                    d[1] = (unsigned char)((((p >> 5) & 63) * 259 + 33) >> 6);
-                    d[2] = (unsigned char)(((p & 31) * 527 + 23) >> 6);
-                    d += 3;
+            for (y = 0; y < h; y++) {
+                const unsigned short *sp = g.px + y * g.stride;
+                unsigned char *d = rgb + (size_t)y * k * ow * 3;
+                for (x = 0; x < w; x++) {
+                    unsigned p = sp[x];
+                    unsigned char r = (unsigned char)((((p >> 11) & 31) * 527 + 23) >> 6);
+                    unsigned char gg = (unsigned char)((((p >> 5) & 63) * 259 + 33) >> 6);
+                    unsigned char b = (unsigned char)(((p & 31) * 527 + 23) >> 6);
+                    for (i = 0; i < k; i++) { d[0] = r; d[1] = gg; d[2] = b; d += 3; }
                 }
+                /* 같은 줄을 k번 */
+                for (i = 1; i < k; i++)
+                    memcpy(rgb + ((size_t)y * k + i) * ow * 3, rgb + (size_t)y * k * ow * 3, (size_t)ow * 3);
             }
             grab_free(&g);   /* 메모리 먼저 돌려줌 */
-            png = png_make(rgb, w, h, &len);
+            png = png_make(rgb, ow, oh, &len);
             free(rgb);
             if (png && len) {
                 make_name(path, L"SHOT", L"png");
@@ -439,16 +446,31 @@ static int save_shot(wchar_t *path)
             return ok;
         }
     } else {
-        int cap = g.w * g.h * 2 + 8192, n;
-        unsigned char *buf = (unsigned char *)malloc((size_t)cap);
+        int w = g.w * k, h = g.h * k, cap = w * h * 2 + 8192, n, x, y, i;
+        unsigned short *src = g.px, *big = NULL;
+        int stride = g.stride;
+        unsigned char *buf;
+        if (k > 1) {
+            big = (unsigned short *)malloc((size_t)w * h * 2);
+            if (!big) { grab_free(&g); return 0; }
+            for (y = 0; y < g.h; y++) {
+                const unsigned short *sp = g.px + y * g.stride;
+                unsigned short *d = big + (size_t)y * k * w;
+                for (x = 0; x < g.w; x++) for (i = 0; i < k; i++) *d++ = sp[x];
+                for (i = 1; i < k; i++) memcpy(big + ((size_t)y * k + i) * w, big + (size_t)y * k * w, (size_t)w * 2);
+            }
+            src = big; stride = w;
+        }
+        buf = (unsigned char *)malloc((size_t)cap);
         if (buf) {
-            n = jpeg_encode565(g.px, g.w, g.h, g.stride, 0, 92, buf, cap);
+            n = jpeg_encode565(src, w, h, stride, 0, 92, buf, cap);
             if (n > 0) {
                 make_name(path, L"SHOT", L"jpg");
                 ok = write_file(path, buf, (DWORD)n);
             }
             free(buf);
         }
+        free(big);
     }
     grab_free(&g);
     return ok;
@@ -1921,8 +1943,10 @@ static void draw_main(void)
     int bh = compact ? S(62) : S(68);
     draw_header(APP_TITLE, L"M480Cap " APP_VER);
     y = S(42);
-    if (DELAYS[g_set.delay]) _snwprintf(s2, 120, L"%d초 뒤 · %s", DELAYS[g_set.delay], g_set.fmt ? L"JPG" : L"PNG");
-    else _snwprintf(s2, 120, L"바로 찍기 · %s", g_set.fmt ? L"JPG" : L"PNG");
+    if (DELAYS[g_set.delay]) _snwprintf(s2, 120, L"%d초 뒤 · %s%s", DELAYS[g_set.delay], g_set.fmt ? L"JPG" : L"PNG",
+                                        g_set.sscale == 2 ? L" · 3배" : g_set.sscale == 1 ? L" · 2배" : L"");
+    else _snwprintf(s2, 120, L"바로 찍기 · %s%s", g_set.fmt ? L"JPG" : L"PNG",
+                    g_set.sscale == 2 ? L" · 3배" : g_set.sscale == 1 ? L" · 2배" : L"");
     if (R.on) {
         wchar_t t[20], sz[20];
         time_text(t, 20, R.elapsed);
@@ -2006,7 +2030,9 @@ static void draw_settings(void)
     text(fSmall, C_ACCENT, S(14), y, W, S(20), L"저장", 0); y += S(22);
     y = set_row(y, B_S_DIR, L"저장 폴더", g_dir, C_LINE);
     text(fSmall, C_ACCENT, S(14), y, W, S(20), L"캡처", 0); y += S(22);
-    y = set_row(y, B_S_FMT, L"저장 형식", g_set.fmt ? L"JPG (작게)" : L"PNG (선명)", C_LINE);
+    y = set_row(y, B_S_FMT, L"저장 형식", g_set.fmt ? L"JPG (작게)" : L"PNG (원본 화질)", C_LINE);
+    y = set_row(y, B_S_SCALE, L"사진 크기", g_set.sscale == 2 ? L"3배 (크게 봐도 선명)" : g_set.sscale == 1 ? L"2배 (크게 봐도 선명)" : L"원본",
+                g_set.sscale ? C_OK : C_LINE);
     if (DELAYS[g_set.delay]) _snwprintf(v, 40, L"%d초 뒤", DELAYS[g_set.delay]); else wcscpy(v, L"바로");
     y = set_row(y, B_S_DELAY, L"찍는 때", v, C_LINE);
     text(fSmall, C_ACCENT, S(14), y, W, S(20), L"녹화", 0); y += S(22);
@@ -2383,6 +2409,7 @@ static void act(int id)
     case B_D_NEW: if (g_bpath[0]) browse_new(); break;
     case B_D_OK: browse_ok(); break;
     case B_S_FMT: g_set.fmt ^= 1; break;
+    case B_S_SCALE: g_set.sscale = (g_set.sscale + 1) % 3; save_settings(); break;
     case B_S_DELAY: g_set.delay = (g_set.delay + 1) % 4; break;
     case B_S_SIZE: if (!R.on) g_set.size ^= 1; else show_toast(L"녹화 중에는 바꿀 수 없습니다", 1500); break;
     case B_S_FPS: if (!R.on) g_set.fps = (g_set.fps + 1) % 3; else show_toast(L"녹화 중에는 바꿀 수 없습니다", 1500); break;
