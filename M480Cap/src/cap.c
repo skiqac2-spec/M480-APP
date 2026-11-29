@@ -24,7 +24,7 @@
 #define FLOAT_CLASS L"M480CapFloat"
 #define TOAST_CLASS L"M480CapToast"
 #define APP_TITLE   L"캡처·녹화"
-#define APP_VER     L"1.0"
+#define APP_VER     L"1.1"
 
 #define WM_SHOWME   (WM_APP + 1)
 #define WM_RECDONE  (WM_APP + 2)
@@ -152,11 +152,14 @@ typedef struct {
     int qual;       /* 0 보통, 1 높음 */
     int mic;
     int fl_on;      /* 떠 있는 단추 */
-    int fl_hide;    /* 녹화 중 숨기기 */
+    int fl_hide;    /* 녹화 시작하면 자동으로 접기 */
     int fl_x, fl_y;
+    int fl_col;     /* 접힘 */
+    int fl_side;    /* 1 오른쪽, 0 왼쪽 */
     int key_shot, key_rec;
+    wchar_t dir[MAX_PATH];   /* 사용자가 고른 저장 폴더 (비면 자동) */
 } Settings;
-static Settings g_set = {0, 0, 0, 1, 0, 0, 1, 0, -1, -1, 0, 0};
+static Settings g_set = {0, 0, 0, 1, 0, 0, 1, 1, -1, -1, 0, 1, 0, 0, L""};
 static const int DELAYS[4] = {0, 3, 5, 10};
 static const int FPSS[3] = {5, 10, 15};
 
@@ -171,7 +174,7 @@ static HDC g_dc;
 static HFONT fHuge, fBig, fHead, fBold, fNorm, fSmall;
 static HWND g_sipHidden;
 
-enum { SCR_MAIN, SCR_SET, SCR_GAL, SCR_VIEW };
+enum { SCR_MAIN, SCR_SET, SCR_GAL, SCR_VIEW, SCR_DIR };
 static int g_scr = SCR_MAIN;
 static int g_scroll, g_contentH, g_scroll0, g_downY, g_dragged;
 static int g_down = -1;
@@ -189,7 +192,8 @@ enum {
     B_SHOT = 1, B_REC, B_FLOAT, B_GAL, B_SET, B_HIDE, B_QUIT, B_BACK,
     B_S_FMT, B_S_DELAY, B_S_SIZE, B_S_FPS, B_S_QUAL, B_S_MIC, B_S_FLHIDE, B_S_KSHOT, B_S_KREC,
     B_G_REFRESH, B_V_PREV, B_V_NEXT, B_V_DEL, B_V_PLAY, B_V_BAR,
-    B_ITEM = 100
+    B_S_DIR, B_D_UP, B_D_NEW, B_D_OK,
+    B_ITEM = 100, B_DIR = 1000
 };
 
 static void redraw(void) { if (g_hwnd) InvalidateRect(g_hwnd, NULL, FALSE); }
@@ -200,18 +204,23 @@ static void float_redraw(void) { if (g_float) InvalidateRect(g_float, NULL, FALS
 /* ------------------------------------------------------------------ */
 static void save_settings(void)
 {
+    int i;
     FILE *f = _wfopen(g_iniPath, L"wb");
     if (!f) return;
     fprintf(f, "fmt=%d\r\ndelay=%d\r\nsize=%d\r\nfps=%d\r\nqual=%d\r\nmic=%d\r\nfloat=%d\r\nfloat_hide=%d\r\n"
-               "float_x=%d\r\nfloat_y=%d\r\nkey_shot=%d\r\nkey_rec=%d\r\n",
+               "float_x=%d\r\nfloat_y=%d\r\nfloat_col=%d\r\nfloat_side=%d\r\nkey_shot=%d\r\nkey_rec=%d\r\n",
             g_set.fmt, g_set.delay, g_set.size, g_set.fps, g_set.qual, g_set.mic, g_set.fl_on, g_set.fl_hide,
-            g_set.fl_x, g_set.fl_y, g_set.key_shot, g_set.key_rec);
+            g_set.fl_x, g_set.fl_y, g_set.fl_col, g_set.fl_side, g_set.key_shot, g_set.key_rec);
+    /* 폴더 경로는 한글이 있을 수 있어 UTF-16 글자를 16진수로 */
+    fprintf(f, "dir=");
+    for (i = 0; g_set.dir[i]; i++) fprintf(f, "%04X", (unsigned)g_set.dir[i]);
+    fprintf(f, "\r\n");
     fclose(f);
 }
 
 static void load_settings(void)
 {
-    char line[80];
+    char line[MAX_PATH * 4 + 16];
     FILE *f = _wfopen(g_iniPath, L"rb");
     if (!f) return;
     while (fgets(line, sizeof(line), f)) {
@@ -229,6 +238,19 @@ static void load_settings(void)
         else if (!strcmp(line, "float_hide")) g_set.fl_hide = v & 1;
         else if (!strcmp(line, "float_x")) g_set.fl_x = v;
         else if (!strcmp(line, "float_y")) g_set.fl_y = v;
+        else if (!strcmp(line, "float_col")) g_set.fl_col = v & 1;
+        else if (!strcmp(line, "float_side")) g_set.fl_side = v & 1;
+        else if (!strcmp(line, "dir")) {
+            const char *p = e + 1;
+            int n = 0;
+            while (n < MAX_PATH - 1 && p[0] && p[1] && p[2] && p[3] && p[0] != '\r' && p[0] != '\n') {
+                char hx[5];
+                memcpy(hx, p, 4); hx[4] = 0;
+                g_set.dir[n++] = (wchar_t)strtoul(hx, NULL, 16);
+                p += 4;
+            }
+            g_set.dir[n] = 0;
+        }
         else if (!strcmp(line, "key_shot")) g_set.key_shot = v & 0xFF;
         else if (!strcmp(line, "key_rec")) g_set.key_rec = v & 0xFF;
     }
@@ -238,11 +260,18 @@ static void load_settings(void)
 /* ------------------------------------------------------------------ */
 /* 저장 폴더                                                            */
 /* ------------------------------------------------------------------ */
+static int is_dir(const wchar_t *p)
+{
+    DWORD a = GetFileAttributesW(p);
+    return a != 0xFFFFFFFF && (a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
 static void find_dir(void)
 {
     WIN32_FIND_DATAW fd;
     HANDLE h;
     g_dir[0] = 0;
+    if (g_set.dir[0] && is_dir(g_set.dir)) { wcscpy(g_dir, g_set.dir); return; }
     h = FindFirstFileW(L"\\*", &fd);
     if (h != INVALID_HANDLE_VALUE) {
         do {
@@ -611,6 +640,9 @@ static DWORD WINAPI rec_thread(LPVOID p)
 }
 
 static void float_update(void);
+static void float_collapse(int side);
+static void float_expand(void);
+static int g_autoCol;      /* 녹화 시작 때 자동으로 접었음 → 끝나면 다시 펼침 */
 static void show_toast(const wchar_t *s, int ms);
 
 static void rec_begin(void)
@@ -626,6 +658,8 @@ static void rec_begin(void)
     R.th = CreateThread(NULL, 0, rec_thread, NULL, 0, NULL);
     if (!R.th) { R.on = 0; show_toast(L"녹화를 시작할 수 없습니다", 2000); return; }
     SetTimer(g_hwnd, T_UI, 500, NULL);
+    g_autoCol = g_set.fl_hide && g_set.fl_on && !g_set.fl_col;
+    if (g_autoCol) float_collapse(-1);
     float_update();
     redraw();
 }
@@ -654,6 +688,8 @@ static void rec_finished(void)
         _snwprintf(s, 160, L"녹화 저장: %s (%lu:%02lu)", base_name(R.first), (unsigned long)(sec / 60), (unsigned long)(sec % 60));
     if (R.shots == 0 && R.first[0]) DeleteFileW(R.first);
     show_toast(s, 2500);
+    if (g_autoCol && g_set.fl_col) float_expand();
+    g_autoCol = 0;
     float_update();
     redraw();
 }
@@ -917,7 +953,7 @@ static void rec_toggle(void)
     if (R.on) { rec_end(); return; }
     if (IsWindowVisible(g_hwnd) && GetForegroundWindow() == g_hwnd) {
         ShowWindow(g_hwnd, SW_HIDE);
-        if (!(g_set.fl_on && !g_set.fl_hide) && !g_set.key_rec)
+        if (!g_set.fl_on && !g_set.key_rec)
             show_toast(L"곧 녹화 시작 — 끝내려면 이 앱을 다시 여세요", 1300);
         else
             show_toast(L"곧 녹화를 시작합니다", 1300);
@@ -928,60 +964,115 @@ static void rec_toggle(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* 떠 있는 단추                                                         */
+/* 떠 있는 단추 (캡처 / 녹화 / 접기)                                     */
+/*  - 접으면 화면 가장자리에 작은 화살표 탭만 남음 (누르면 다시 펼침)      */
+/*  - 단추를 화면 밖으로 밀어도 접힘, 탭을 안쪽으로 끌어도 펼쳐짐          */
 /* ------------------------------------------------------------------ */
 static int g_fdown = -1, g_fdrag, g_flong;
 static POINT g_fdownPt, g_fwinPt;
-#define FBW S(46)
-#define FBH S(96)
+static int g_rawX;                 /* 끄는 중 실제 손가락 위치 기준 x (가장자리 넘김 판정) */
+#define FBW  S(46)
+#define FPART S(44)
+#define FBH  (FPART * 3)
+#define TBW  S(14)
+#define TBH  S(46)
 
+static int fl_w(void) { return g_set.fl_col ? TBW : FBW; }
+static int fl_h(void) { return g_set.fl_col ? TBH : FBH; }
+
+/* 지금 상태(펼침/접힘)에 맞춰 창 위치 계산 */
 static void float_place(void)
 {
     int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
-    if (g_set.fl_x < 0 || g_set.fl_y < 0) { g_set.fl_x = sw - FBW - S(4); g_set.fl_y = sh / 2 - FBH / 2; }
-    if (g_set.fl_x > sw - FBW) g_set.fl_x = sw - FBW;
-    if (g_set.fl_y > sh - FBH) g_set.fl_y = sh - FBH;
-    if (g_set.fl_x < 0) g_set.fl_x = 0;
+    if (g_set.fl_x < 0 || g_set.fl_y < 0) { g_set.fl_x = sw - FBW - S(4); g_set.fl_y = sh / 2 - FBH / 2; g_set.fl_side = 1; }
+    if (g_set.fl_col) {
+        g_set.fl_x = g_set.fl_side ? sw - TBW : 0;
+    } else {
+        if (g_set.fl_x > sw - FBW) g_set.fl_x = sw - FBW;
+        if (g_set.fl_x < 0) g_set.fl_x = 0;
+    }
+    if (g_set.fl_y > sh - fl_h()) g_set.fl_y = sh - fl_h();
     if (g_set.fl_y < 0) g_set.fl_y = 0;
 }
 
 static void float_update(void)
 {
-    int want = g_set.fl_on && !(R.on && g_set.fl_hide) && !g_shotBusy;
+    int want = g_set.fl_on && !g_shotBusy;
     if (!g_float) return;
     if (want) {
         float_place();
-        SetWindowPos(g_float, HWND_TOPMOST, g_set.fl_x, g_set.fl_y, FBW, FBH, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        SetWindowPos(g_float, HWND_TOPMOST, g_set.fl_x, g_set.fl_y, fl_w(), fl_h(), SWP_NOACTIVATE | SWP_SHOWWINDOW);
         float_redraw();
     } else ShowWindow(g_float, SW_HIDE);
 }
 
+/* 접기: 가까운 쪽 가장자리로 (side -1 = 알아서) */
+static void float_collapse(int side)
+{
+    int sw = GetSystemMetrics(SM_CXSCREEN);
+    if (g_set.fl_col) return;
+    if (side < 0) side = (g_set.fl_x + FBW / 2) > sw / 2;
+    g_set.fl_side = side;
+    g_set.fl_y += (FBH - TBH) / 2;
+    g_set.fl_col = 1;
+    float_update();
+}
+static void float_expand(void)
+{
+    int sw = GetSystemMetrics(SM_CXSCREEN);
+    if (!g_set.fl_col) return;
+    g_set.fl_col = 0;
+    g_set.fl_y -= (FBH - TBH) / 2;
+    g_set.fl_x = g_set.fl_side ? sw - FBW - S(4) : S(4);
+    float_update();
+}
+
 static void float_paint(HDC hdc)
 {
+    int w = fl_w(), h = fl_h();
     HDC mem = CreateCompatibleDC(hdc), old = g_dc;
-    HBITMAP bmp = CreateCompatibleBitmap(hdc, FBW, FBH), ob = (HBITMAP)SelectObject(mem, bmp);
-    int half = FBH / 2;
+    HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h), ob = (HBITMAP)SelectObject(mem, bmp);
     g_dc = mem;
     SetBkMode(mem, TRANSPARENT);
-    fill(0, 0, FBW, FBH, C_SEP);
-    fill(1, 1, FBW - 2, FBH - 2, C_CARD);
-    if (g_fdown == 0 && !g_fdrag) fill(1, 1, FBW - 2, half - 1, C_PRESS);
-    if (g_fdown == 1 && !g_fdrag) fill(1, half, FBW - 2, half - 1, C_PRESS);
-    fill(S(6), half, FBW - S(12), 1, C_SEP);
-    /* 위: 캡처 */
-    icon_camera(FBW / 2, half / 2, S(11), g_floatFlash ? C_OK : C_TEXT, (g_fdown == 0 && !g_fdrag) ? C_PRESS : C_CARD);
-    /* 아래: 녹화 */
-    if (R.on) {
-        wchar_t t[16];
-        fill(1, half + 1, FBW - 2, half - 2, C_REC);
-        rrect(FBW / 2 - S(7), half + S(9), S(14), S(14), S(2), C_TEXT);
-        time_text(t, 16, R.elapsed);
-        text(fSmall, C_TEXT, 0, half + S(26), FBW, S(16), t, 1);
+    if (g_set.fl_col) {
+        /* 화살표 탭: 어두운 반쯤 띠 + 안쪽을 가리키는 화살표 (녹화 중이면 빨간 화살표) */
+        COLORREF ac = R.on ? C_REC : C_SUB;
+        int cy = h / 2, ax = w / 2;
+        fill(0, 0, w, h, g_fdown >= 0 && !g_fdrag ? C_PRESS : RGB(28, 28, 32));
+        if (g_set.fl_side) fill(0, 0, 1, h, C_SEP); else fill(w - 1, 0, 1, h, C_SEP);
+        if (g_set.fl_side) tri(ax + S(3), cy - S(7), ax + S(3), cy + S(7), ax - S(4), cy, ac);
+        else tri(ax - S(3), cy - S(7), ax - S(3), cy + S(7), ax + S(4), cy, ac);
     } else {
-        ring(FBW / 2, half + half / 2, S(12), S(2), C_TEXT, C_CARD);
-        circle(FBW / 2, half + half / 2, S(7), C_REC);
+        int i;
+        fill(0, 0, w, h, C_SEP);
+        fill(1, 1, w - 2, h - 2, C_CARD);
+        for (i = 0; i < 3; i++)
+            if (g_fdown == i && !g_fdrag) fill(1, 1 + i * FPART, w - 2, FPART - 2, C_PRESS);
+        fill(S(6), FPART, w - S(12), 1, C_SEP);
+        fill(S(6), FPART * 2, w - S(12), 1, C_SEP);
+        /* 1: 캡처 */
+        icon_camera(w / 2, FPART / 2, S(11), g_floatFlash ? C_OK : C_TEXT, (g_fdown == 0 && !g_fdrag) ? C_PRESS : C_CARD);
+        /* 2: 녹화 */
+        if (R.on) {
+            wchar_t t[16];
+            fill(1, FPART + 1, w - 2, FPART - 2, C_REC);
+            rrect(w / 2 - S(7), FPART + S(7), S(14), S(14), S(2), C_TEXT);
+            time_text(t, 16, R.elapsed);
+            text(fSmall, C_TEXT, 0, FPART + S(24), w, S(16), t, 1);
+        } else {
+            COLORREF b = (g_fdown == 1 && !g_fdrag) ? C_PRESS : C_CARD;
+            ring(w / 2, FPART + FPART / 2, S(12), S(2), C_TEXT, b);
+            circle(w / 2, FPART + FPART / 2, S(7), C_REC);
+        }
+        /* 3: 접기 (가장자리 쪽 화살표) */
+        {
+            int cy = FPART * 2 + FPART / 2 - S(6), cx = w / 2;
+            if (g_set.fl_side) tri(cx - S(5), cy - S(7), cx - S(5), cy + S(7), cx + S(6), cy, C_SUB);
+            else tri(cx + S(5), cy - S(7), cx + S(5), cy + S(7), cx - S(6), cy, C_SUB);
+            text(fSmall, C_SUB, 0, FPART * 2 + S(24), w, S(16), L"숨기기", 1);
+        }
     }
-    BitBlt(hdc, 0, 0, FBW, FBH, mem, 0, 0, SRCCOPY);
+    BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
     SelectObject(mem, ob);
     DeleteObject(bmp);
     DeleteDC(mem);
@@ -1005,13 +1096,14 @@ static LRESULT CALLBACK float_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_LBUTTONDOWN: {
         POINT p;
         p.x = (short)LOWORD(lp); p.y = (short)HIWORD(lp);
-        g_fdown = p.y < FBH / 2 ? 0 : 1;
+        g_fdown = g_set.fl_col ? 9 : (p.y < FPART ? 0 : p.y < FPART * 2 ? 1 : 2);
         ClientToScreen(hwnd, &p);
         g_fdownPt = p;
         g_fwinPt.x = g_set.fl_x; g_fwinPt.y = g_set.fl_y;
+        g_rawX = g_set.fl_x;
         g_fdrag = 0; g_flong = 0;
         SetCapture(hwnd);
-        SetTimer(g_hwnd, T_LONG, 800, NULL);
+        if (!g_set.fl_col) SetTimer(g_hwnd, T_LONG, 800, NULL);
         float_redraw();
         return 0;
     }
@@ -1027,7 +1119,21 @@ static LRESULT CALLBACK float_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 KillTimer(g_hwnd, T_LONG);
             }
             if (g_fdrag) {
-                g_set.fl_x = g_fwinPt.x + dx; g_set.fl_y = g_fwinPt.y + dy;
+                if (g_set.fl_col) {
+                    /* 탭: 위아래로만 움직임, 안쪽으로 끌면 펼침 */
+                    int in = g_set.fl_side ? -dx : dx;
+                    if (in > S(24)) {
+                        ReleaseCapture();
+                        g_fdown = -1; g_fdrag = 0;
+                        float_expand();
+                        save_settings();
+                        return 0;
+                    }
+                    g_set.fl_y = g_fwinPt.y + dy;
+                } else {
+                    g_rawX = g_fwinPt.x + dx;
+                    g_set.fl_x = g_rawX; g_set.fl_y = g_fwinPt.y + dy;
+                }
                 float_place();
                 SetWindowPos(hwnd, HWND_TOPMOST, g_set.fl_x, g_set.fl_y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
             }
@@ -1038,11 +1144,19 @@ static LRESULT CALLBACK float_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         KillTimer(g_hwnd, T_LONG);
         ReleaseCapture();
         g_fdown = -1;
-        if (g_fdrag) save_settings();
-        else if (!g_flong) {
+        if (g_fdrag) {
+            /* 화면 밖으로 밀었으면 그쪽으로 접기 */
+            int sw = GetSystemMetrics(SM_CXSCREEN);
+            if (!g_set.fl_col && g_rawX + FBW > sw + FBW / 3) float_collapse(1);
+            else if (!g_set.fl_col && g_rawX < -FBW / 3) float_collapse(0);
+            else if (!g_set.fl_col) g_set.fl_side = (g_set.fl_x + FBW / 2) > sw / 2;
+            save_settings();
+        } else if (!g_flong) {
             g_floatFlash = 0;
-            if (part == 0) shot_start();
+            if (part == 9) { float_expand(); save_settings(); }
+            else if (part == 0) shot_start();
             else if (part == 1) rec_toggle();
+            else if (part == 2) { float_collapse(-1); save_settings(); }
         }
         g_fdrag = 0; g_flong = 0;
         float_redraw();
@@ -1611,6 +1725,8 @@ static void draw_settings(void)
     rg = CreateRectRgn(0, top, W, H - S(44));
     SelectClipRgn(g_dc, rg);
     y = top - g_scroll;
+    text(fSmall, C_ACCENT, S(14), y, W, S(20), L"저장", 0); y += S(22);
+    y = set_row(y, B_S_DIR, L"저장 폴더", g_dir, C_LINE);
     text(fSmall, C_ACCENT, S(14), y, W, S(20), L"캡처", 0); y += S(22);
     y = set_row(y, B_S_FMT, L"저장 형식", g_set.fmt ? L"JPG (작게)" : L"PNG (선명)", C_LINE);
     if (DELAYS[g_set.delay]) _snwprintf(v, 40, L"%d초 뒤", DELAYS[g_set.delay]); else wcscpy(v, L"바로");
@@ -1621,7 +1737,7 @@ static void draw_settings(void)
     y = set_row(y, B_S_FPS, L"초당 장면", v, C_LINE);
     y = set_row(y, B_S_QUAL, L"화질", g_set.qual ? L"높음" : L"보통", C_LINE);
     y = set_row(y, B_S_MIC, L"마이크 소리", g_set.mic ? L"녹음" : L"안 함", g_set.mic ? C_OK : C_SUB);
-    y = set_row(y, B_S_FLHIDE, L"녹화 중 떠 있는 단추", g_set.fl_hide ? L"숨기기" : L"보이기", C_LINE);
+    y = set_row(y, B_S_FLHIDE, L"녹화하면 단추 접기", g_set.fl_hide ? L"접기 (화살표만)" : L"그대로", C_LINE);
     text(fSmall, C_ACCENT, S(14), y, W, S(20), L"단추 지정 (다시 누르면 지움)", 0); y += S(22);
     if (g_assign == 1) wcscpy(v, L"단추를 누르세요…"); else key_name(g_set.key_shot, v, 40);
     y = set_row(y, B_S_KSHOT, L"캡처 키", v, g_assign == 1 ? C_WARN : C_LINE);
@@ -1673,6 +1789,146 @@ static void draw_gallery(void)
     hw = (w - S(4)) / 2;
     button(x, H - S(38), hw, S(32), B_BACK, L"← 돌아가기", C_CARD, C_TEXT);
     button(x + hw + S(4), H - S(38), w - hw - S(4), S(32), B_G_REFRESH, L"새로 고침", C_CARD, C_TEXT);
+}
+
+/* ------------------------------------------------------------------ */
+/* 화면: 저장 폴더 고르기                                               */
+/* ------------------------------------------------------------------ */
+#define MAX_BDIRS 300
+static wchar_t g_bpath[MAX_PATH];            /* "" = 맨 위(\) */
+static wchar_t (*g_bdirs)[80];
+static unsigned char g_bcard[MAX_BDIRS];
+static int g_nbdirs;
+
+static int cmp_names(const void *a, const void *b) { return _wcsicmp((const wchar_t *)a, (const wchar_t *)b); }
+
+static void browse_scan(void)
+{
+    WIN32_FIND_DATAW fd;
+    HANDLE h;
+    wchar_t pat[MAX_PATH];
+    int i, j;
+    if (!g_bdirs) g_bdirs = (wchar_t (*)[80])malloc(sizeof(wchar_t) * 80 * MAX_BDIRS);
+    g_nbdirs = 0;
+    if (!g_bdirs) return;
+    _snwprintf(pat, MAX_PATH, L"%s\\*", g_bpath);
+    h = FindFirstFileW(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+            if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+            if (wcslen(fd.cFileName) >= 79 || g_nbdirs >= MAX_BDIRS) continue;
+            wcscpy(g_bdirs[g_nbdirs], fd.cFileName);
+            g_bcard[g_nbdirs] = !g_bpath[0] && (fd.dwFileAttributes & FILE_ATTRIBUTE_TEMPORARY);
+            g_nbdirs++;
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    /* 이름순, 저장 카드는 맨 위 */
+    if (g_nbdirs > 1) {
+        for (i = 0; i < g_nbdirs; i++)        /* 간단 정렬 (몇백 개라 충분) */
+            for (j = i + 1; j < g_nbdirs; j++) {
+                int sw = g_bcard[j] > g_bcard[i] ||
+                         (g_bcard[j] == g_bcard[i] && cmp_names(g_bdirs[j], g_bdirs[i]) < 0);
+                if (sw) {
+                    wchar_t t[80];
+                    unsigned char c = g_bcard[i];
+                    wcscpy(t, g_bdirs[i]); wcscpy(g_bdirs[i], g_bdirs[j]); wcscpy(g_bdirs[j], t);
+                    g_bcard[i] = g_bcard[j]; g_bcard[j] = c;
+                }
+            }
+    }
+}
+
+static void browse_open(const wchar_t *path)
+{
+    if (!path || !path[0] || !wcscmp(path, L"\\")) g_bpath[0] = 0;
+    else {
+        wcsncpy(g_bpath, path, MAX_PATH - 1);
+        g_bpath[MAX_PATH - 1] = 0;
+        if (g_bpath[wcslen(g_bpath) - 1] == L'\\') g_bpath[wcslen(g_bpath) - 1] = 0;
+    }
+    g_scroll = 0;
+    browse_scan();
+}
+
+static void browse_up(void)
+{
+    wchar_t *s = wcsrchr(g_bpath, L'\\');
+    if (s) *s = 0; else g_bpath[0] = 0;
+    browse_open(g_bpath);
+}
+
+static void browse_new(void)
+{
+    wchar_t p[MAX_PATH];
+    int n = 1;
+    for (;;) {
+        if (n == 1) _snwprintf(p, MAX_PATH, L"%s\\M480Cap", g_bpath);
+        else _snwprintf(p, MAX_PATH, L"%s\\M480Cap%d", g_bpath, n);
+        if (GetFileAttributesW(p) == 0xFFFFFFFF) break;
+        n++;
+    }
+    if (CreateDirectoryW(p, NULL)) {
+        wchar_t s[MAX_PATH + 20];
+        browse_open(p);
+        _snwprintf(s, MAX_PATH + 20, L"새 폴더: %s", base_name(p));
+        show_toast(s, 1500);
+    } else show_toast(L"폴더를 만들 수 없습니다", 1500);
+}
+
+static void browse_ok(void)
+{
+    wchar_t s[MAX_PATH + 20];
+    if (!g_bpath[0]) { show_toast(L"맨 위에는 저장할 수 없습니다. 폴더를 고르세요", 2000); return; }
+    wcscpy(g_set.dir, g_bpath);
+    find_dir();
+    save_settings();
+    _snwprintf(s, MAX_PATH + 20, L"저장 폴더: %s", g_dir);
+    show_toast(s, 2000);
+    g_scr = SCR_SET;
+    g_scroll = 0;
+}
+
+static void draw_browse(void)
+{
+    wchar_t s[MAX_PATH + 20];
+    int i, y, top, x = S(10), w = W - S(20), bw, rh = S(40);
+    HRGN rg;
+    draw_header(L"저장 폴더 고르기", NULL);
+    _snwprintf(s, MAX_PATH + 20, L"지금: %s", g_bpath[0] ? g_bpath : L"\\ (맨 위)");
+    top = S(42) + para(fSmall, C_LINE, x + S(4), S(40), w - S(8), s, 1) + S(6);
+    rg = CreateRectRgn(0, top, W, H - S(44));
+    SelectClipRgn(g_dc, rg);
+    y = top - g_scroll;
+    if (g_bpath[0]) {
+        rrect(x, y, w, rh, S(8), pressed(B_D_UP, C_CARD));
+        tri(x + S(14), y + rh / 2 + S(5), x + S(24), y + rh / 2 - S(6), x + S(34), y + rh / 2 + S(5), C_SUB);
+        text(fBold, C_SUB, x + S(46), y, w - S(54), rh, L"위 폴더로", 0);
+        hit_add(x, y, w, rh, B_D_UP);
+        y += rh + S(4);
+    }
+    if (!g_nbdirs)
+        y += para(fSmall, C_DIM, x + S(4), y + S(8), w - S(8), L"안에 폴더가 없습니다. [여기에 저장]하거나 [새 폴더]를 누르세요.", 1) + S(12);
+    for (i = 0; i < g_nbdirs; i++, y += rh + S(4)) {
+        if (y + rh < top || y > H) continue;
+        rrect(x, y, w, rh, S(8), pressed(B_DIR + i, C_CARD));
+        /* 폴더 모양 */
+        fill(x + S(12), y + S(12), S(10), S(4), g_bcard[i] ? C_OK : C_WARN);
+        rrect(x + S(12), y + S(15), S(24), S(15), S(2), g_bcard[i] ? C_OK : C_WARN);
+        if (g_bcard[i]) {
+            _snwprintf(s, MAX_PATH + 20, L"%s  (저장 카드)", g_bdirs[i]);
+            text(fBold, C_TEXT, x + S(46), y, w - S(54), rh, s, 0);
+        } else text(fBold, C_TEXT, x + S(46), y, w - S(54), rh, g_bdirs[i], 0);
+        hit_add(x, y, w, rh, B_DIR + i);
+    }
+    g_contentH = y + g_scroll - top + S(40);
+    SelectClipRgn(g_dc, NULL);
+    DeleteObject(rg);
+    bw = (w - S(8)) / 3;
+    button(x, H - S(38), bw, S(32), B_BACK, L"취소", C_CARD, C_SUB);
+    button(x + bw + S(4), H - S(38), bw, S(32), B_D_NEW, L"새 폴더", C_CARD, g_bpath[0] ? C_TEXT : C_DIM);
+    button(x + (bw + S(4)) * 2, H - S(38), w - (bw + S(4)) * 2, S(32), B_D_OK, L"여기에 저장", C_ACCENT, C_TEXT);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1743,6 +1999,7 @@ static void paint(HDC hdc)
     if (g_scr == SCR_MAIN) draw_main();
     else if (g_scr == SCR_SET) draw_settings();
     else if (g_scr == SCR_GAL) draw_gallery();
+    else if (g_scr == SCR_DIR) draw_browse();
     else draw_view();
     BitBlt(hdc, 0, 0, W, H, mem, 0, 0, SRCCOPY);
     SelectObject(mem, ob);
@@ -1829,7 +2086,8 @@ static void act(int id)
         g_set.fl_on = !g_set.fl_on;
         save_settings();
         float_update();
-        show_toast(g_set.fl_on ? L"떠 있는 단추 켬 — 끌어서 옮길 수 있습니다" : L"떠 있는 단추 끔", 1800);
+        if (g_set.fl_on && g_set.fl_col) float_expand();
+        show_toast(g_set.fl_on ? L"떠 있는 단추 켬 — 끌어서 옮기고, 화면 밖으로 밀면 접힘" : L"떠 있는 단추 끔", 1800);
         break;
     case B_GAL: go(SCR_GAL); break;
     case B_SET: go(SCR_SET); break;
@@ -1837,8 +2095,13 @@ static void act(int id)
     case B_QUIT: quit_app(); break;
     case B_BACK:
         if (g_scr == SCR_VIEW) go(SCR_GAL);
+        else if (g_scr == SCR_DIR) go(SCR_SET);
         else go(SCR_MAIN);
         break;
+    case B_S_DIR: go(SCR_DIR); browse_open(g_dir); break;
+    case B_D_UP: browse_up(); break;
+    case B_D_NEW: if (g_bpath[0]) browse_new(); break;
+    case B_D_OK: browse_ok(); break;
     case B_S_FMT: g_set.fmt ^= 1; break;
     case B_S_DELAY: g_set.delay = (g_set.delay + 1) % 4; break;
     case B_S_SIZE: if (!R.on) g_set.size ^= 1; else show_toast(L"녹화 중에는 바꿀 수 없습니다", 1500); break;
@@ -1870,7 +2133,11 @@ static void act(int id)
         }
         break;
     default:
-        if (id >= B_ITEM && id < B_ITEM + g_nfiles) view_open(id - B_ITEM);
+        if (id >= B_DIR && id < B_DIR + g_nbdirs) {
+            wchar_t p[MAX_PATH];
+            _snwprintf(p, MAX_PATH, L"%s\%s", g_bpath, g_bdirs[id - B_DIR]);
+            browse_open(p);
+        } else if (id >= B_ITEM && id < B_ITEM + g_nfiles) view_open(id - B_ITEM);
         break;
     }
     if (id >= B_S_FMT && id <= B_S_KREC) save_settings();
@@ -1896,7 +2163,7 @@ static void clamp_scroll(void)
     if (g_scroll < 0) g_scroll = 0;
 }
 
-static int scrollable(void) { return g_scr == SCR_SET || g_scr == SCR_GAL; }
+static int scrollable(void) { return g_scr == SCR_SET || g_scr == SCR_GAL || g_scr == SCR_DIR; }
 
 static void bar_seek(int x)
 {
@@ -2031,7 +2298,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case VK_DOWN:
             if (scrollable()) { g_scroll += S(40); clamp_scroll(); redraw(); }
             break;
-        case VK_LEFT: if (g_scr == SCR_VIEW) act(B_V_PREV); break;
+        case VK_LEFT: if (g_scr == SCR_VIEW) act(B_V_PREV); else if (g_scr == SCR_DIR && g_bpath[0]) act(B_D_UP); break;
         case VK_RIGHT: if (g_scr == SCR_VIEW) act(B_V_NEXT); break;
         case VK_RETURN:
             if (g_scr == SCR_VIEW) act(B_V_PLAY);
