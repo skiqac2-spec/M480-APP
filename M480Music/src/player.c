@@ -18,6 +18,8 @@
 
 #define WM_APP_TRACKEND (WM_APP + 1)
 #define WM_APP_TRACKERR (WM_APP + 2)
+/* 다른 앱(M480 홈 음악 위젯)에서 조작: wParam 1 재생/일시정지, 2 다음 곡, 3 이전 곡 */
+#define WM_APP_REMOTE   (WM_APP + 30)
 
 #define MAX_FILES   4000
 #define NBUF        10           /* 버퍼 10개 × 200ms = 약 2초 여유 (SD카드 지연 대비) */
@@ -1935,6 +1937,32 @@ static int next_index(int dir, int fromEnd)
     return q_at((p + dir + n) % n);
 }
 
+/* 지금 듣는 곡을 레지스트리에 알림 (M480 홈 음악 위젯이 읽음)
+   HKCU\Software\M480Music\Now: State(0 정지 1 재생 2 일시정지), Title, Artist, Pos/Dur(ms), Stamp(GetTickCount) */
+static void publish_now(int force)
+{
+    static int lastState = -1, lastIndex = -2;
+    static DWORD lastWrite;
+    Status st = get_status();
+    DWORD now = GetTickCount();
+    HKEY k;
+    DWORD disp;
+    if (!force && st.state == lastState && g_curIndex == lastIndex && now - lastWrite < 10000) return;
+    lastState = st.state; lastIndex = g_curIndex; lastWrite = now;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\M480Music\\Now", 0, NULL, 0, 0, NULL, &k, &disp) != ERROR_SUCCESS) return;
+    {
+        DWORD v = (DWORD)st.state, pos = st.posMs, dur = st.durMs;
+        const wchar_t *t = cur_title(), *a = cur_artist();
+        RegSetValueExW(k, L"State", 0, REG_DWORD, (const BYTE *)&v, sizeof(v));
+        RegSetValueExW(k, L"Pos", 0, REG_DWORD, (const BYTE *)&pos, sizeof(pos));
+        RegSetValueExW(k, L"Dur", 0, REG_DWORD, (const BYTE *)&dur, sizeof(dur));
+        RegSetValueExW(k, L"Stamp", 0, REG_DWORD, (const BYTE *)&now, sizeof(now));
+        RegSetValueExW(k, L"Title", 0, REG_SZ, (const BYTE *)t, (DWORD)((wcslen(t) + 1) * sizeof(wchar_t)));
+        RegSetValueExW(k, L"Artist", 0, REG_SZ, (const BYTE *)a, (DWORD)((wcslen(a) + 1) * sizeof(wchar_t)));
+    }
+    RegCloseKey(k);
+}
+
 static void act_playpause(void)
 {
     Status st = get_status();
@@ -2322,12 +2350,14 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_TIMER:
         if (wp == 2) { on_inertia(); return 0; }
         if (wp == 3) { if (g_sbdrag) sb_step(g_sbdrag == 1 ? -1 : 1); else KillTimer(hwnd, 3); return 0; }
+        if (wp == 4) { KillTimer(hwnd, 4); publish_now(1); return 0; }
         {
             static int lastState = -1;
             static DWORD lastPos;
             Status st = get_status();
             g_tick++;
             if (st.state == 1) { g_set.lastPosMs = st.posMs; SystemIdleTimerReset(); }
+            publish_now(0);
             /* 화면 안 바뀌면 다시 그리지 않음 (배터리) */
             /* 화면 그리기도 CPU를 쓰므로: 이퀄라이저가 보이는 보관함만 자주, 나머지는 1초에 한 번 */
             if (st.state != lastState || st.posMs / 1000 != lastPos / 1000 ||
@@ -2345,6 +2375,14 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_APP_ART:
         apply_art((int)wp, (ArtResult *)lp);
         return 0;
+    case WM_APP_REMOTE:
+        if (g_busy) { PostMessageW(hwnd, WM_APP_REMOTE, wp, lp); Sleep(50); return 0; }
+        if (wp == 1) act_playpause();
+        else if (wp == 2) act_next();
+        else if (wp == 3) act_prev();
+        SetTimer(hwnd, 4, 400, NULL);      /* 바뀐 상태를 곧 알림 */
+        redraw();
+        return 0;
     case WM_APP_TRACKEND:
         g_errorStreak = 0;
         g_set.lastPosMs = 0;
@@ -2358,6 +2396,14 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
     case WM_DESTROY:
+        {
+            HKEY k;
+            if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\M480Music\\Now", 0, 0, &k) == ERROR_SUCCESS) {
+                DWORD v = 0;
+                RegSetValueExW(k, L"State", 0, REG_DWORD, (const BYTE *)&v, sizeof(v));
+                RegCloseKey(k);
+            }
+        }
         KillTimer(hwnd, 1);
         KillTimer(hwnd, 2);
         KillTimer(hwnd, 3);
@@ -2395,7 +2441,11 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int show)
 
     /* 이미 실행 중이면 그 창을 앞으로 */
     prev = FindWindowW(APP_CLASS, NULL);
-    if (prev) { SetForegroundWindow((HWND)((ULONG_PTR)prev | 1)); return 0; }
+    if (prev) {
+        if (cmd && wcsstr(cmd, L"/play")) PostMessageW(prev, WM_APP_REMOTE, 1, 0);   /* 위젯에서 재생 */
+        else SetForegroundWindow((HWND)((ULONG_PTR)prev | 1));
+        return 0;
+    }
 
     GetModuleFileNameW(NULL, g_exeDir, MAX_PATH);
     slash = wcsrchr(g_exeDir, L'\\');
@@ -2458,6 +2508,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int show)
     ensure_visible(g_sel);
     g_sel = -1;
     redraw();
+    if (cmd && wcsstr(cmd, L"/play")) PostMessageW(g_hwnd, WM_APP_REMOTE, 1, 0);   /* M480 홈 위젯에서 켜면 바로 재생 */
 
     g_audioThread = CreateThread(NULL, 0, audio_thread, NULL, 0, &tid);
 
