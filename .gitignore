@@ -34,3 +34,11 @@ M480Nico/out/
 M480Mac/build/
 M480Mac/out/
 *.ROM
+M480Cap/M480Cap.exe
+M480Cap/M480Cap-preview.exe
+M480Cap/res.o
+M480Cap/out/
+M480Cap/test/t_jpeg
+M480Cap/test/t_avi
+M480Cap/test/t_vid
+M480Cap/res/icon_preview.png
