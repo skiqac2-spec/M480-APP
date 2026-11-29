@@ -26,7 +26,7 @@ AbyssPaladin/README.txt	-	사용 설명서 (넣는 법·조작·패스워드)
 M480Batt/M480Batt.cab	-	설치 파일 - 누르면 설치 (설치 후 [자동 켜짐] 권장)
 M480Batt/M480Batt.exe	-	설치 없이 쓰는 실행 파일
 M480Batt/README.txt	-	사용 설명서 (판정 결과 뜻)
-@M480Home	M480 홈 2.0 (데이터 사용량 위젯, 소프트키로 전체 앱·설정)	2026-11-30 데이터 위젯
+@M480Home	M480 홈 2.1 (4×4 배치, 데이터 위젯, 소프트키)	2026-11-30 4×4 배치
 M480Home/M480Home.cab	-	설치 파일 - 누르면 설치 (켤 때 자동 시작)
 M480Home/M480Home.exe	-	설치 없이 쓰는 실행 파일
 M480Home/README.txt	-	사용 설명서
