@@ -11,7 +11,7 @@
  *  - 아이콘 블럭·Wi-Fi/블루투스 단추 반투명 (설정에서 정도 조절)
  *  - 앱마다 블럭 색·아이콘(내장 그림 18가지) 바꾸기, 아이콘 없는 앱은 내장 그림 자동
  *  - 폴더: 홈에 폴더를 만들어 앱을 넣어 정리 (앱을 폴더 위에 끌어 놓기, 이름·색 바꾸기)
- *  - 위젯: 음악(M480 뮤직 조작), 배터리, 시계, 메모리, 저장 공간 (홈 한 줄을 차지, 끌어서 옮기기)
+ *  - 위젯: 음악(M480 뮤직 조작), 배터리, 시계, 메모리, 저장 공간, 데이터(앱별 사용량) (홈 한 줄을 차지, 끌어서 옮기기)
  *  - 오늘(Today) 화면이 앞으로 나오면 자동으로 M480Home을 대신 보여 줌 (설정에서 끌 수 있음)
  *
  * 키: 방향키 이동, 가운데(확인) 실행, 왼쪽 소프트키(통화 단추 위) 전체 앱, 오른쪽 소프트키 설정, 뒤로 = 홈
@@ -38,7 +38,7 @@
 
 #define APP_CLASS L"M480HomeWnd"
 #define APP_TITLE L"M480 홈"
-#define APP_VER   L"1.9"
+#define APP_VER   L"2.0"
 
 #ifndef VK_OFF
 #define VK_OFF 0xDF
@@ -125,7 +125,7 @@ static struct {
 #define WALL_PHOTO 100
 
 /* 화면 */
-enum { SCR_HOME, SCR_ALL, SCR_RUN, SCR_SET, SCR_WALL, SCR_EDIT, SCR_N };
+enum { SCR_HOME, SCR_ALL, SCR_RUN, SCR_SET, SCR_WALL, SCR_EDIT, SCR_DATA, SCR_N };
 static int g_editIdx = -1;   /* 색·아이콘 바꾸는 앱 (-1: 모든 앱 색) */
 static int g_folderOpen = -1;  /* 열려 있는 폴더 (g_fav 번호) */
 static int g_namePick = -1;    /* 이름 고르는 폴더 (g_fav 번호) */
@@ -154,7 +154,7 @@ static void go(int scr);
 
 /* 눌림 영역 */
 enum {
-    H_NONE, H_TILE, H_WBTN, H_EMPTY, H_ADDTILE, H_FBG, H_FAPP, H_FADD, H_FNAME, H_FDEL, H_FCLOSE, H_NPRESET, H_NINPUT, H_NOK, H_NCANCEL, H_NBG, H_ECOLOR, H_EGLYPH, H_EALL, H_EAUTOALL, H_QWIFI, H_QBT, H_WDIM, H_WPRESET, H_WPIC, H_NAV_ALL, H_NAV_RUN, H_NAV_SET, H_BACK, H_ROW, H_CLOSE, H_CLOSEALL,
+    H_NONE, H_TILE, H_WBTN, H_DMODE, H_EMPTY, H_ADDTILE, H_FBG, H_FAPP, H_FADD, H_FNAME, H_FDEL, H_FCLOSE, H_NPRESET, H_NINPUT, H_NOK, H_NCANCEL, H_NBG, H_ECOLOR, H_EGLYPH, H_EALL, H_EAUTOALL, H_QWIFI, H_QBT, H_WDIM, H_WPRESET, H_WPIC, H_NAV_ALL, H_NAV_RUN, H_NAV_SET, H_BACK, H_ROW, H_CLOSE, H_CLOSEALL,
     H_VOLDN, H_VOLUP, H_OFF, H_OPT, H_MENU, H_MENU_BG, H_DOT, H_DONE
 };
 typedef struct { RECT r; int id, arg; } Hit;
@@ -1737,10 +1737,10 @@ static void draw_app_badge_a(App *a, int x, int y, int sz, int alpha)
     HICON ic;
     if (a->fid) { draw_folder_tile(a, x, y, sz, alpha); return; }
     if (a->wid) {
-        static const int wg[6] = { 0, G_MUSIC, G_BATT, G_CAL, G_GEAR, G_FOLDER };
+        static const int wg[7] = { 0, G_MUSIC, G_BATT, G_CAL, G_GEAR, G_FOLDER, G_GLOBE };
         COLORREF wc = a->color > 0 && a->color <= N_BLOCK ? BLOCK[a->color - 1].c : RGB(40, 40, 48);
         ablend(x, y, sz, sz, sz / 4, wc, alpha);
-        draw_glyph(wg[a->wid % 6], x, y, sz, is_light(wc) ? RGB(28, 28, 32) : C_TEXT);
+        draw_glyph(wg[a->wid % 7], x, y, sz, is_light(wc) ? RGB(28, 28, 32) : C_TEXT);
         return;
     }
     g = app_glyph(a);
@@ -1887,8 +1887,153 @@ static void tile_label(int x, int y, int w, const wchar_t *name, COLORREF c)
 /* ------------------------------------------------------------------ */
 /* 위젯                                                                 */
 /* ------------------------------------------------------------------ */
-enum { W_NONE, W_MUSIC, W_BATT, W_CLOCK, W_MEM, W_STORE, W_N };
-static const wchar_t *WIDGET_NAME[W_N] = { L"", L"음악", L"배터리", L"시계", L"메모리", L"저장 공간" };
+enum { W_NONE, W_MUSIC, W_BATT, W_CLOCK, W_MEM, W_STORE, W_DATA, W_N };
+static const wchar_t *WIDGET_NAME[W_N] = { L"", L"음악", L"배터리", L"시계", L"메모리", L"저장 공간", L"데이터" };
+
+/* ---- 데이터 사용량 ----
+ * 앱별: M480 앱들(웹·유튜브·만화)이 HKCU\Software\M480Data\Apps\<이름> 에 받은 양을 적음
+ * 전체: 네트워크 카드의 받은 바이트(GetIfTable)를 M480 홈이 10초마다 재서 Software\M480Data\Total 에 더함 */
+typedef struct { wchar_t name[48]; DWORD today, month; } DataApp;   /* KB */
+static DataApp g_dapp[16];
+static int g_dappN;
+static DWORD g_dTotToday, g_dTotMonth;
+static int g_dMode;            /* 상세 화면: 0 오늘, 1 이번 달 */
+
+static void dc_day_month(DWORD *day, DWORD *mon)
+{
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    *day = st.wYear * 10000 + st.wMonth * 100 + st.wDay;
+    *mon = st.wYear * 100 + st.wMonth;
+}
+static void dc_read_key(HKEY k, DWORD *today, DWORD *month)
+{
+    DWORD v, t, sz, day, mon, oday = 0, omon = 0;
+    dc_day_month(&day, &mon);
+    *today = *month = 0;
+    sz = sizeof(v); if (RegQueryValueExW(k, L"Day", NULL, &t, (BYTE *)&v, &sz) == ERROR_SUCCESS) oday = v;
+    sz = sizeof(v); if (RegQueryValueExW(k, L"Month", NULL, &t, (BYTE *)&v, &sz) == ERROR_SUCCESS) omon = v;
+    sz = sizeof(v); if (oday == day && RegQueryValueExW(k, L"TodayKB", NULL, &t, (BYTE *)&v, &sz) == ERROR_SUCCESS) *today = v;
+    sz = sizeof(v); if (omon == mon && RegQueryValueExW(k, L"MonthKB", NULL, &t, (BYTE *)&v, &sz) == ERROR_SUCCESS) *month = v;
+}
+static const wchar_t *data_app_name(const wchar_t *exe)
+{
+    static const struct { const wchar_t *e, *n; } M[] = {
+        { L"M480Web", L"웹 브라우저" }, { L"M480Tube", L"유튜브" }, { L"M480Comic", L"만화" },
+        { L"M480Wipi", L"피처폰 게임" }, { L"M480Music", L"음악" }, { NULL, NULL } };
+    int i;
+    for (i = 0; M[i].e; i++) if (!_wcsicmp(exe, M[i].e)) return M[i].n;
+    return exe;
+}
+static void read_data(void)
+{
+    HKEY k, a;
+    DWORD i = 0;
+    g_dappN = 0;
+    g_dTotToday = g_dTotMonth = 0;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\M480Data\\Apps", 0, 0, &k) == ERROR_SUCCESS) {
+        wchar_t nm[64];
+        DWORD nl;
+        for (;; i++) {
+            nl = 64;
+            if (RegEnumKeyExW(k, i, nm, &nl, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+            if (g_dappN >= 15) break;
+            if (RegOpenKeyExW(k, nm, 0, 0, &a) == ERROR_SUCCESS) {
+                DataApp *d = &g_dapp[g_dappN];
+                dc_read_key(a, &d->today, &d->month);
+                RegCloseKey(a);
+                wcsncpy(d->name, data_app_name(nm), 47); d->name[47] = 0;
+                g_dappN++;
+            }
+        }
+        RegCloseKey(k);
+    }
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\M480Data\\Total", 0, 0, &k) == ERROR_SUCCESS) {
+        dc_read_key(k, &g_dTotToday, &g_dTotMonth);
+        RegCloseKey(k);
+    }
+#ifdef PREVIEW_W
+    if (!g_dappN) {
+        wcscpy(g_dapp[0].name, L"유튜브"); g_dapp[0].today = 9300; g_dapp[0].month = 251000;
+        wcscpy(g_dapp[1].name, L"웹 브라우저"); g_dapp[1].today = 2100; g_dapp[1].month = 61000;
+        wcscpy(g_dapp[2].name, L"만화"); g_dapp[2].today = 800; g_dapp[2].month = 30500;
+        g_dappN = 3; g_dTotToday = 13400; g_dTotMonth = 362000;
+    }
+#endif
+}
+/* 전체(네트워크 카드) 받은 양 재기 */
+typedef struct {
+    WCHAR wszName[256];
+    DWORD dwIndex, dwType, dwMtu, dwSpeed, dwPhysAddrLen;
+    BYTE bPhysAddr[8];
+    DWORD dwAdminStatus, dwOperStatus, dwLastChange, dwInOctets, dwInUcastPkts, dwInNUcastPkts, dwInDiscards,
+          dwInErrors, dwInUnknownProtos, dwOutOctets, dwOutUcastPkts, dwOutNUcastPkts, dwOutDiscards, dwOutErrors,
+          dwOutQLen, dwDescrLen;
+    BYTE bDescr[256];
+} MyIfRow;
+typedef DWORD (WINAPI *PFN_GetIfTable)(void *, ULONG *, BOOL);
+static void sample_net_total(void)
+{
+    static PFN_GetIfTable pGet;
+    static int tried;
+    static DWORD last = 0xFFFFFFFF, remBytes;
+    static BYTE buf[16384];
+    ULONG sz = sizeof(buf);
+    DWORD n, i, sum = 0, d;
+    if (!tried) {
+        HMODULE h = LoadLibraryW(L"iphlpapi.dll");
+        tried = 1;
+        if (h) pGet = (PFN_GetIfTable)GetProcAddressW(h, L"GetIfTable");
+    }
+    if (!pGet || pGet(buf, &sz, FALSE) != NO_ERROR) return;
+    n = *(DWORD *)buf;
+    for (i = 0; i < n && (i + 1) * sizeof(MyIfRow) + 4 <= sizeof(buf); i++) {
+        MyIfRow *r = (MyIfRow *)(buf + 4 + i * sizeof(MyIfRow));
+        if (r->dwType == 24) continue;          /* 루프백 */
+        sum += r->dwInOctets;
+    }
+    if (last == 0xFFFFFFFF) { last = sum; return; }
+    d = sum >= last ? sum - last : sum;         /* 카드가 꺼졌다 켜지면 0부터 다시 셈 */
+    last = sum;
+    if (d > 200u * 1024 * 1024) return;         /* 이상한 값 무시 */
+    remBytes += d;
+    if (remBytes >= 16 * 1024) {
+        HKEY k;
+        DWORD disp, kb = remBytes / 1024, day, mon, today, month, v;
+        remBytes %= 1024;
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\M480Data\\Total", 0, NULL, 0, 0, NULL, &k, &disp) == ERROR_SUCCESS) {
+            dc_read_key(k, &today, &month);
+            dc_day_month(&day, &mon);
+            v = day; RegSetValueExW(k, L"Day", 0, REG_DWORD, (const BYTE *)&v, sizeof(v));
+            v = mon; RegSetValueExW(k, L"Month", 0, REG_DWORD, (const BYTE *)&v, sizeof(v));
+            v = today + kb; RegSetValueExW(k, L"TodayKB", 0, REG_DWORD, (const BYTE *)&v, sizeof(v));
+            v = month + kb; RegSetValueExW(k, L"MonthKB", 0, REG_DWORD, (const BYTE *)&v, sizeof(v));
+            RegCloseKey(k);
+        }
+    }
+}
+static void fmt_kb(wchar_t *o, int n, DWORD kb)
+{
+    if (kb < 1024) _snwprintf(o, n, L"%luKB", (unsigned long)kb);
+    else if (kb < 1024 * 1024) _snwprintf(o, n, L"%lu.%luMB", (unsigned long)(kb / 1024), (unsigned long)(kb % 1024 * 10 / 1024));
+    else _snwprintf(o, n, L"%lu.%02luGB", (unsigned long)(kb >> 20), (unsigned long)((kb & 0xFFFFF) * 100 >> 20));
+}
+/* 오늘/이번 달 합계와 앱 순위 (기타 = 전체 - 앱 합) */
+static DWORD data_sum(int month, int *order, int *n, DWORD *other)
+{
+    int i, j;
+    DWORD apps = 0, tot;
+    for (i = 0; i < g_dappN; i++) { order[i] = i; apps += month ? g_dapp[i].month : g_dapp[i].today; }
+    for (i = 1; i < g_dappN; i++)
+        for (j = i; j > 0; j--) {
+            DWORD a = month ? g_dapp[order[j]].month : g_dapp[order[j]].today, b = month ? g_dapp[order[j - 1]].month : g_dapp[order[j - 1]].today;
+            if (a > b) { int t = order[j]; order[j] = order[j - 1]; order[j - 1] = t; } else break;
+        }
+    *n = g_dappN;
+    tot = month ? g_dTotMonth : g_dTotToday;
+    *other = tot > apps ? tot - apps : 0;
+    return tot > apps ? tot : apps;
+}
 
 /* 음악: M480 뮤직이 HKCU\Software\M480Music\Now 에 적어 둔 것을 읽음 */
 static struct {
@@ -2005,7 +2150,7 @@ static int has_widget(int type)
     for (i = 0; i < g_favN; i++) if (g_fav[i].wid == type) return 1;
     return 0;
 }
-static int any_widget(void) { return has_widget(W_MUSIC) || has_widget(W_BATT) || has_widget(W_CLOCK) || has_widget(W_MEM) || has_widget(W_STORE); }
+static int any_widget(void) { return has_widget(W_MUSIC) || has_widget(W_BATT) || has_widget(W_CLOCK) || has_widget(W_MEM) || has_widget(W_STORE) || has_widget(W_DATA); }
 
 /* 빈 줄 찾아서 위젯 놓기 */
 static int widget_add(int type)
@@ -2269,6 +2414,48 @@ static void draw_widget(App *a, int idx, int x, int y, int w, int h, int live)
         }
         break;
     }
+    case W_DATA: {
+        int order[16], n, k, ys;
+        DWORD other, tot = data_sum(0, order, &n, &other), totM;
+        wchar_t a1[24], l[64];
+        int o2[16], n2;
+        DWORD oth2;
+        totM = data_sum(1, o2, &n2, &oth2);
+        fmt_kb(a1, 24, tot);
+        if (mode == 0) {
+            text(fHead, fg, x + S(4), y + S(6), w - S(8), S(24), a1, 1);
+            text(fSmall, sub, x + S(4), y + S(30), w - S(8), S(14), L"오늘 데이터", 1);
+            if (n > 0) { text(fSmall, sub, x + S(4), y + h - S(18), w - S(8), S(14), g_dapp[order[0]].name, 1); }
+            break;
+        }
+        _snwprintf(l, 64, L"오늘 %s", a1);
+        text(mode == 1 ? fBold : fHead, fg, x + S(10), y + S(4), mode == 1 ? w - S(20) : S(140), S(22), l, 0);
+        fmt_kb(a1, 24, totM);
+        _snwprintf(l, 64, L"이번 달 %s", a1);
+        text(fSmall, sub, x + S(10), y + S(26), mode == 1 ? w - S(20) : S(140), S(16), l, 0);
+        if (mode == 1) {
+            if (n > 0) {
+                fmt_kb(a1, 24, g_dapp[order[0]].today);
+                _snwprintf(l, 64, L"%s %s", g_dapp[order[0]].name, a1);
+                text(fSmall, sub, x + S(10), y + S(42), w - S(20), S(16), l, 0);
+            } else text(fSmall, sub, x + S(10), y + S(42), w - S(20), S(16), L"누르면 앱별로 보기", 0);
+            break;
+        }
+        /* 크게: 오른쪽에 앱 3개 */
+        ys = y + S(5);
+        for (k = 0; k < 3; k++) {
+            DWORD v;
+            const wchar_t *nm;
+            if (k < n) { nm = g_dapp[order[k]].name; v = g_dapp[order[k]].today; }
+            else if (k == n && other > 0) { nm = L"기타"; v = other; }
+            else break;
+            fmt_kb(a1, 24, v);
+            text(fSmall, fg, x + S(150), ys + k * S(18), w - S(160) - S(56), S(16), nm, 0);
+            text(fSmall, sub, x + w - S(66), ys + k * S(18), S(56), S(16), a1, 2);
+        }
+        if (n == 0 && other == 0) text(fSmall, sub, x + S(150), ys, w - S(160), S(16), L"아직 기록 없음", 0);
+        break;
+    }
     }
     g_shadow = sh;
 }
@@ -2296,6 +2483,7 @@ static void widget_tap(int idx)
         if (!run_cmd(L"\\Windows\\calendar.exe", NULL)) toast(L"일정 앱이 없어요");
         break;
     case W_MEM: go(SCR_RUN); break;
+    case W_DATA: go(SCR_DATA); break;
     case W_STORE:
         if (!run_cmd(L"\\Windows\\fexplore.exe", g_cardRoot[0] ? g_cardRoot : NULL)) toast(L"파일 탐색기를 열 수 없어요");
         break;
@@ -3154,6 +3342,53 @@ static void paint_namepick(void)
     }
 }
 
+/* ---- 데이터 사용량 화면 ---- */
+static void paint_datause(void)
+{
+    int y0 = LIST_TOP - g_scroll[SCR_DATA], y = y0 + S(6), i, order[16], n, bw = (W - S(28) - S(8)) / 2;
+    DWORD other, tot, mx = 1;
+    wchar_t a1[24], l[64];
+    list_clip(1);
+    /* 오늘 / 이번 달 */
+    for (i = 0; i < 2; i++) {
+        int x = S(14) + i * (bw + S(8));
+        rrect(x, y, bw, S(32), S(16), pressed(H_DMODE, i) ? C_PRESS : g_dMode == i ? C_ACCENT : C_CARD);
+        text(fBold, C_TEXT, x, y, bw, S(32), i ? L"이번 달" : L"오늘", 1);
+        hit_row(x, y, bw, S(32), H_DMODE, i);
+    }
+    y += S(42);
+    tot = data_sum(g_dMode, order, &n, &other);
+    fmt_kb(a1, 24, tot);
+    _snwprintf(l, 64, L"%s 받은 데이터", g_dMode ? L"이번 달" : L"오늘");
+    text(fNorm, C_SUB, S(14), y, W - S(28), S(18), l, 0);
+    text(fClock, C_TEXT, S(14), y + S(16), W - S(28), S(40), a1, 0);
+    y += S(62);
+    for (i = 0; i < n; i++) { DWORD v = g_dMode ? g_dapp[order[i]].month : g_dapp[order[i]].today; if (v > mx) mx = v; }
+    if (other > mx) mx = other;
+    for (i = 0; i <= n; i++) {
+        DWORD v;
+        const wchar_t *nm;
+        if (i < n) { nm = g_dapp[order[i]].name; v = g_dMode ? g_dapp[order[i]].month : g_dapp[order[i]].today; }
+        else { if (!other) break; nm = L"기타 (다른 앱·통신)"; v = other; }
+        if (row_visible(y, S(44))) {
+            fmt_kb(a1, 24, v);
+            text(fBold, C_TEXT, S(14), y + S(2), W - S(110), S(20), nm, 0);
+            text(fBold, C_TEXT, W - S(100), y + S(2), S(86), S(20), a1, 2);
+            bar(S(14), y + S(26), W - S(28), S(8), (int)((unsigned long long)v * 100 / mx), i < n ? C_ACCENT : C_DIM);
+        }
+        y += S(44);
+    }
+    if (n == 0 && !other) { text(fNorm, C_SUB, S(14), y, W - S(28), S(20), L"아직 기록이 없어요", 0); y += S(30); }
+    y += S(6);
+    text(fSmall, C_DIM, S(14), y, W - S(28), S(16), L"앱별: M480 웹·유튜브·만화가 직접 센 양", 0);
+    text(fSmall, C_DIM, S(14), y + S(16), W - S(28), S(16), L"전체: M480 홈이 켜져 있는 동안 Wi-Fi로 받은 양", 0);
+    text(fSmall, C_DIM, S(14), y + S(32), W - S(28), S(16), L"기타 = 전체 - 앱별 합 (다른 앱, 통신 부가분)", 0);
+    y += S(56);
+    g_contentH[SCR_DATA] = y - y0;
+    list_clip(0);
+    paint_title(L"데이터 사용량", NULL);
+}
+
 static void paint_menu(void)
 {
     int i, w = W - S(40), rh = S(42), hh = g_menu.hint ? S(18) : 0, h, x = S(20), y;
@@ -3213,6 +3448,7 @@ static void paint_all(HDC hdc)
     case SCR_SET:  paint_settings(); break;
     case SCR_WALL: paint_wallpick(); break;
     case SCR_EDIT: paint_edit(); break;
+    case SCR_DATA: paint_datause(); break;
     }
     g_modalHit0 = -1;
     if (g_scr == SCR_HOME && g_folderOpen >= 0) paint_folder();
@@ -3283,6 +3519,7 @@ static void go(int scr)
     if (scr == SCR_RUN) scan_running();
     if (scr == SCR_SET) read_volume();
     if (scr == SCR_WALL) scan_pics();
+    if (scr == SCR_DATA) read_data();
     if (scr != g_scr) { g_scroll[scr] = 0; g_focus = -1; }
     if (scr != SCR_ALL) g_addMode = 0;
     g_scr = scr;
@@ -3535,6 +3772,7 @@ static void activate(int id, int arg)
         }
         break;
     case H_WBTN: widget_button_do(arg / 8, arg % 8); break;
+    case H_DMODE: g_dMode = arg; redraw(); break;
     case H_ADDTILE:
         menu_open(L"앱 추가", arg);
         menu_item(M_ADD_APPS, L"앱 넣기");
@@ -3669,7 +3907,7 @@ static int hit_test(int x, int y)
     return -1;
 }
 
-static int scrollable(void) { return g_scr == SCR_ALL || g_scr == SCR_RUN || g_scr == SCR_SET || g_scr == SCR_WALL || g_scr == SCR_EDIT; }
+static int scrollable(void) { return g_scr == SCR_ALL || g_scr == SCR_RUN || g_scr == SCR_SET || g_scr == SCR_WALL || g_scr == SCR_EDIT || g_scr == SCR_DATA; }
 
 static void on_down(int x, int y)
 {
@@ -4088,6 +4326,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 int b = g_batt, c = g_charging, n = g_net, r = g_runN;
                 int wf = g_wifi, bt = g_bt;
                 read_status();
+                sample_net_total();
+                if (has_widget(W_DATA) || g_scr == SCR_DATA) read_data();
+                if (g_scr == SCR_DATA && GetForegroundWindow() == g_hwnd) redraw();
                 if (GetForegroundWindow() == g_hwnd) {
                     if (tick % 30 == 0) radio_read();
                     if (g_scr != SCR_RUN) scan_running();
@@ -4095,7 +4336,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 if (b != g_batt || c != g_charging || n != g_net || r != g_runN || wf != g_wifi || bt != g_bt) redraw();
                 if (g_scr == SCR_HOME && GetForegroundWindow() == g_hwnd) {
                     if (has_widget(W_BATT)) { read_power2(); redraw(); }
-                    else if (has_widget(W_MEM)) redraw();
+                    else if (has_widget(W_MEM) || has_widget(W_DATA)) redraw();
                     if (has_widget(W_STORE) && tick % 30 == 0) { read_storage(); redraw(); }
                 }
             }
@@ -4276,6 +4517,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int show)
     read_music();
     read_power2();
     read_storage();
+    read_data();
+    sample_net_total();
 
     memset(&wc, 0, sizeof(wc));
     wc.lpfnWndProc = wnd_proc;

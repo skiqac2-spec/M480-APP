@@ -1,6 +1,7 @@
 /* M480Web - networking: sockets, TLS 1.2 (BearSSL), HTTP/1.1, cookies */
 #include <winsock2.h>
 #include "util.h"
+#include "datacount.h"
 #include "net.h"
 #include "url.h"
 #include "bearssl.h"
@@ -281,6 +282,7 @@ static int sock_read(void *ctx, unsigned char *buf, size_t len)
 	if (r <= 0) return -1;
 	r = recv(c->s, (char *)buf, (int)len, 0);
 	if (r <= 0) return -1;
+	dc_add(r);
 	entropy_stir(NULL, 0);
 	return r;
 }
@@ -320,6 +322,7 @@ static void conn_close(Conn *c)
 	if (c->s != INVALID_SOCKET) {
 		if (c->ctl) c->ctl->sock = (unsigned int)INVALID_SOCKET;
 		closesocket(c->s);
+		if (dc_pending > 0 && GetTickCount() - dc_lastFlush > 1000) dc_flush();   /* 연결이 끝나면 쌓인 양 기록 */
 		c->s = INVALID_SOCKET;
 	}
 }

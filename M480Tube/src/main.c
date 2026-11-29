@@ -22,7 +22,7 @@
 
 #define APPNAME   L"M480Tube"
 #define PLAYCLASS L"M480TubePlayer"
-#define VERSION   "3.7"
+#define VERSION   "3.8"
 
 unsigned short *thumb_decode(const unsigned char *data, int len, int tw, int th);
 
