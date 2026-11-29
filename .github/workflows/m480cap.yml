@@ -42,8 +42,8 @@ jobs:
           sudo apt-get install -y gcab
           export PATH=/opt/cegcc/bin:$PATH
           make
-          mkdir -p out && cp M480Cap.exe README.txt _setup.xml out/
-          cd out && gcab -c -z M480Cap.cab _setup.xml M480Cap.exe README.txt && rm _setup.xml
+          mkdir -p out && cp M480Cap.exe M480CapHook.dll README.txt _setup.xml out/
+          cd out && gcab -c -z M480Cap.cab _setup.xml M480Cap.exe M480CapHook.dll README.txt && rm _setup.xml
 
       - name: Upload
         uses: actions/upload-artifact@v4

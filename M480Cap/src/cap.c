@@ -19,12 +19,13 @@
 #include "jpeg.h"
 #include "avi.h"
 #include "png.h"
+#include "hookshm.h"
 
 #define APP_CLASS   L"M480CapWnd"
 #define FLOAT_CLASS L"M480CapFloat"
 #define TOAST_CLASS L"M480CapToast"
 #define APP_TITLE   L"캡처·녹화"
-#define APP_VER     L"1.1"
+#define APP_VER     L"1.2"
 
 #define WM_SHOWME   (WM_APP + 1)
 #define WM_RECDONE  (WM_APP + 2)
@@ -150,7 +151,7 @@ typedef struct {
     int size;       /* 0 절반, 1 원본 */
     int fps;        /* 0..2 → 5,10,15 */
     int qual;       /* 0 보통, 1 높음 */
-    int mic;
+    int mic;        /* 녹음할 소리: 0 안 함, 1 마이크, 2 앱(게임) 소리 */
     int fl_on;      /* 떠 있는 단추 */
     int fl_hide;    /* 녹화 시작하면 자동으로 접기 */
     int fl_x, fl_y;
@@ -159,7 +160,7 @@ typedef struct {
     int key_shot, key_rec;
     wchar_t dir[MAX_PATH];   /* 사용자가 고른 저장 폴더 (비면 자동) */
 } Settings;
-static Settings g_set = {0, 0, 0, 1, 0, 0, 1, 1, -1, -1, 0, 1, 0, 0, L""};
+static Settings g_set = {0, 0, 0, 1, 0, 2, 1, 1, -1, -1, 0, 1, 0, 0, L""};
 static const int DELAYS[4] = {0, 3, 5, 10};
 static const int FPSS[3] = {5, 10, 15};
 
@@ -207,7 +208,7 @@ static void save_settings(void)
     int i;
     FILE *f = _wfopen(g_iniPath, L"wb");
     if (!f) return;
-    fprintf(f, "fmt=%d\r\ndelay=%d\r\nsize=%d\r\nfps=%d\r\nqual=%d\r\nmic=%d\r\nfloat=%d\r\nfloat_hide=%d\r\n"
+    fprintf(f, "fmt=%d\r\ndelay=%d\r\nsize=%d\r\nfps=%d\r\nqual=%d\r\nsound=%d\r\nfloat=%d\r\nfloat_hide=%d\r\n"
                "float_x=%d\r\nfloat_y=%d\r\nfloat_col=%d\r\nfloat_side=%d\r\nkey_shot=%d\r\nkey_rec=%d\r\n",
             g_set.fmt, g_set.delay, g_set.size, g_set.fps, g_set.qual, g_set.mic, g_set.fl_on, g_set.fl_hide,
             g_set.fl_x, g_set.fl_y, g_set.fl_col, g_set.fl_side, g_set.key_shot, g_set.key_rec);
@@ -221,6 +222,7 @@ static void save_settings(void)
 static void load_settings(void)
 {
     char line[MAX_PATH * 4 + 16];
+    int got_sound = 0;
     FILE *f = _wfopen(g_iniPath, L"rb");
     if (!f) return;
     while (fgets(line, sizeof(line), f)) {
@@ -233,7 +235,8 @@ static void load_settings(void)
         else if (!strcmp(line, "size")) g_set.size = v & 1;
         else if (!strcmp(line, "fps")) g_set.fps = v >= 0 && v < 3 ? v : 1;
         else if (!strcmp(line, "qual")) g_set.qual = v & 1;
-        else if (!strcmp(line, "mic")) g_set.mic = v & 1;
+        else if (!strcmp(line, "mic")) { if (!got_sound) g_set.mic = (v & 1) ? 1 : 2; }
+        else if (!strcmp(line, "sound")) { g_set.mic = v >= 0 && v <= 2 ? v : 2; got_sound = 1; }
         else if (!strcmp(line, "float")) g_set.fl_on = v & 1;
         else if (!strcmp(line, "float_hide")) g_set.fl_hide = v & 1;
         else if (!strcmp(line, "float_x")) g_set.fl_x = v;
@@ -455,6 +458,7 @@ static int save_shot(wchar_t *path)
 /* 녹화                                                                */
 /* ------------------------------------------------------------------ */
 #define AUD_RATE   11025
+#define APP_RATE   22050                    /* 앱 소리는 22050Hz 스테레오로 맞춰 넣음 */
 #define AUD_NBUF   4
 #define AUD_BUFLEN (AUD_RATE * 2 / 4)       /* 0.25초 */
 #define PART_LIMIT (1000u * 1024 * 1024)    /* 파일 하나 최대 1000MB, 넘으면 다음 파일 */
@@ -467,7 +471,9 @@ typedef struct {
     FILE *f;
     wchar_t path[MAX_PATH], first[MAX_PATH];
     int part;
-    int fps, half, quality, mic;
+    int fps, half, quality, mic;    /* mic: 0 없음, 1 마이크, 2 앱 소리 */
+    DWORD tpid;                      /* 앱 소리: 대상 프로세스 */
+    DWORD outFrames;                 /* 앱 소리: AVI에 넣은 소리 묶음 수 (22050Hz) */
     DWORD t0;
     volatile DWORD frames, shots, bytes, elapsed;
     volatile int err;               /* 1 디스크 가득/쓰기 실패, 2 메모리 */
@@ -493,7 +499,7 @@ static int rec_open_file(int w, int h)
     R.f = _wfopen(R.path, L"wb");
     if (!R.f) return 0;
     setvbuf(R.f, NULL, _IOFBF, 64 * 1024);
-    if (!avi_open(&R.avi, R.f, w, h, R.fps, 1, R.mic ? AUD_RATE : 0, 1)) {
+    if (!avi_open(&R.avi, R.f, w, h, R.fps, 1, R.mic == 1 ? AUD_RATE : R.mic == 2 ? APP_RATE : 0, R.mic == 2 ? 2 : 1)) {
         fclose(R.f); R.f = NULL;
         return 0;
     }
@@ -576,6 +582,243 @@ static void audio_stop(void)
     if (R.aev) { CloseHandle(R.aev); R.aev = NULL; }
 }
 
+/* ------------------------------------------------------------------ */
+/* 앱 소리 (M480CapHook.dll 을 대상 앱에 넣어 소리를 받아 옴)              */
+/* ------------------------------------------------------------------ */
+typedef struct { HANDLE hProc; FARPROC pfn; PVOID arg0; } CbInfo;
+typedef DWORD (WINAPI *PFN_PCB4)(CbInfo *, DWORD, DWORD, DWORD);
+typedef BOOL (WINAPI *PFN_KMode)(BOOL);
+typedef DWORD (WINAPI *PFN_Perm)(DWORD);
+typedef LPVOID (WINAPI *PFN_MapPtr)(LPVOID, HANDLE);
+
+static CapShm *g_shm;
+static HANDLE g_shmMap;
+static HANDLE g_aath;
+static wchar_t g_hookPath[MAX_PATH];
+static wchar_t g_tname[80];          /* 대상 앱 창 제목 (기록용) */
+static int g_injectRes;              /* 0 안 함, 1 연결됨, -n 실패 단계 */
+
+static void snd_log(const char *fmt, DWORD a, DWORD b, DWORD c)
+{
+    wchar_t p[MAX_PATH];
+    FILE *f;
+    SYSTEMTIME t;
+    _snwprintf(p, MAX_PATH, L"%sM480Cap_sound.txt", g_exeDir);
+    f = _wfopen(p, L"ab");
+    if (!f) return;
+    GetLocalTime(&t);
+    fprintf(f, "%04d-%02d-%02d %02d:%02d:%02d ", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    fprintf(f, fmt, a, b, c);
+    fprintf(f, "\r\n");
+    fclose(f);
+}
+
+static int shm_open(void)
+{
+    if (g_shm) return 1;
+    g_shmMap = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(CapShm), CAP_SHM_NAME);
+    if (!g_shmMap) return 0;
+    g_shm = (CapShm *)MapViewOfFile(g_shmMap, FILE_MAP_ALL_ACCESS, 0, 0, 0);
+    return g_shm != NULL;
+}
+
+/* 녹화할 앱 고르기: 지금 앞에 있는 창 (이 앱·작업 표시줄·바탕 화면 빼고) */
+static DWORD pick_target(void)
+{
+    HWND fg = GetForegroundWindow(), tb, desk;
+    DWORD pid = 0, me = GetCurrentProcessId(), sp = 0;
+    if (!fg || fg == g_hwnd || fg == g_float || fg == g_toastW) return 0;
+    GetWindowThreadProcessId(fg, &pid);
+    if (!pid || pid == me) return 0;
+    tb = FindWindowW(L"HHTaskBar", NULL);
+    desk = FindWindowW(L"DesktopExplorerWindow", NULL);
+    if (tb) { GetWindowThreadProcessId(tb, &sp); if (sp == pid) return 0; }
+    if (desk) { GetWindowThreadProcessId(desk, &sp); if (sp == pid) return 0; }
+    g_tname[0] = 0;
+    GetWindowTextW(fg, g_tname, 79);
+    return pid;
+}
+
+static int inject(DWORD pid)
+{
+    HMODULE core = LoadLibraryW(L"coredll.dll"), hk;
+    PFN_PCB4 pcb; PFN_KMode km; PFN_Perm perm; PFN_MapPtr map;
+    FARPROC init, ll;
+    HANDLE hp;
+    CbInfo ci;
+    BOOL oldK;
+    DWORD oldP, r1, r2;
+    char tn[80];
+    WideCharToMultiByte(CP_ACP, 0, g_tname, -1, tn, 80, NULL, NULL);
+    if (!core) return -1;
+    pcb = (PFN_PCB4)GetProcAddressW(core, L"PerformCallBack4");
+    km = (PFN_KMode)GetProcAddressW(core, L"SetKMode");
+    perm = (PFN_Perm)GetProcAddressW(core, L"SetProcPermissions");
+    map = (PFN_MapPtr)GetProcAddressW(core, L"MapPtrToProcess");
+    ll = GetProcAddressW(core, L"LoadLibraryW");
+    if (!pcb || !perm || !map || !ll) { snd_log("no callback api (%lu %lu %lu)", pcb != NULL, perm != NULL, map != NULL); return -2; }
+    hk = LoadLibraryW(g_hookPath);
+    if (!hk) { snd_log("hook dll not found (err %lu)", GetLastError(), 0, 0); return -3; }
+    init = GetProcAddressW(hk, L"HookInit");
+    if (!init) { snd_log("HookInit missing", 0, 0, 0); return -4; }
+    hp = OpenProcess(0, FALSE, pid);
+    if (!hp) { snd_log("OpenProcess failed pid %lu err %lu", pid, GetLastError(), 0); return -5; }
+    oldK = km ? km(TRUE) : FALSE;
+    oldP = perm(0xFFFFFFFF);
+    memset(&ci, 0, sizeof(ci));
+    ci.hProc = hp;
+    ci.pfn = (FARPROC)map((LPVOID)ll, hp);
+    ci.arg0 = map((LPVOID)g_hookPath, GetCurrentProcess());
+    SetLastError(0);
+    r1 = pcb(&ci, 0, 0, 0);
+    if (r1) {
+        ci.pfn = (FARPROC)map((LPVOID)init, hp);
+        ci.arg0 = (PVOID)(DWORD_PTR)pid;
+        r2 = pcb(&ci, 0, 0, 0);
+    } else r2 = 0;
+    perm(oldP);
+    if (km) km(oldK);
+    CloseHandle(hp);
+    snd_log("inject pid %lu: load %08lx, hooks %lx", pid, r1, r2);
+    {
+        wchar_t p[MAX_PATH];
+        FILE *f;
+        _snwprintf(p, MAX_PATH, L"%sM480Cap_sound.txt", g_exeDir);
+        f = _wfopen(p, L"ab");
+        if (f) { fprintf(f, "  target window: %s\r\n", tn); fclose(f); }
+    }
+    if (!r1) return -6;
+    if ((r2 & 0xFFFF) == 0) return -7;      /* 소리 함수를 못 찾음 */
+    return 1;
+}
+
+/* 원본 PCM → 22050Hz 스테레오 16비트 (가장 가까운 샘플) */
+typedef struct {
+    DWORD rate, ch, bits, acc;
+    unsigned char carry[4]; int nc;
+    short out[4096 * 2]; int no;
+} Conv;
+static Conv g_cv;
+
+static void conv_flush(void)
+{
+    if (!g_cv.no) return;
+    EnterCriticalSection(&R.cs);
+    if (R.f && !avi_audio(&R.avi, g_cv.out, (unsigned)g_cv.no * 4)) R.err = 1;
+    LeaveCriticalSection(&R.cs);
+    R.outFrames += (DWORD)g_cv.no;
+    g_cv.no = 0;
+}
+static void conv_frame(const unsigned char *p)
+{
+    int l, r;
+    if (g_cv.bits == 8) { l = (p[0] - 128) << 8; r = g_cv.ch == 2 ? (p[1] - 128) << 8 : l; }
+    else { l = (short)(p[0] | (p[1] << 8)); r = g_cv.ch == 2 ? (short)(p[2] | (p[3] << 8)) : l; }
+    g_cv.acc += APP_RATE;
+    while (g_cv.acc >= g_cv.rate) {
+        g_cv.acc -= g_cv.rate;
+        g_cv.out[g_cv.no * 2] = (short)l;
+        g_cv.out[g_cv.no * 2 + 1] = (short)r;
+        if (++g_cv.no >= 4096) conv_flush();
+    }
+}
+static void conv_bytes(const unsigned char *p, DWORD n)
+{
+    int fb = (int)(g_cv.ch * g_cv.bits / 8);
+    while (n) {
+        if (g_cv.nc || n < (DWORD)fb) {
+            g_cv.carry[g_cv.nc++] = *p++; n--;
+            if (g_cv.nc == fb) { conv_frame(g_cv.carry); g_cv.nc = 0; }
+            continue;
+        }
+        conv_frame(p); p += fb; n -= (DWORD)fb;
+    }
+}
+static void put_silence_ms(DWORD ms)
+{
+    DWORD fr = ms * APP_RATE / 1000;
+    while (fr) {
+        DWORD k = fr > 4096 - (DWORD)g_cv.no ? 4096 - (DWORD)g_cv.no : fr;
+        memset(&g_cv.out[g_cv.no * 2], 0, k * 4);
+        g_cv.no += (int)k; fr -= k;
+        if (g_cv.no >= 4096) conv_flush();
+    }
+    conv_flush();
+}
+static DWORD out_ms(void) { return (DWORD)((unsigned long long)(R.outFrames + (DWORD)g_cv.no) * 1000 / APP_RATE); }
+
+static DWORD WINAPI app_audio_thread(LPVOID p)
+{
+    DWORD rpos = g_shm->wpos, skipBytes = 0;
+    int fmtOk = 0;
+    (void)p;
+    memset(&g_cv, 0, sizeof(g_cv));
+    while (!R.stop) {
+        DWORD el = GetTickCount() - R.t0, w, n;
+        Sleep(100);
+        if (!fmtOk && g_shm->fmt_state && g_shm->fmt_pid == R.tpid && g_shm->rate >= 4000 && g_shm->rate <= 96000) {
+            DWORD bps, lat, done;
+            g_cv.rate = g_shm->rate; g_cv.ch = g_shm->ch; g_cv.bits = g_shm->bits;
+            g_cv.acc = 0; g_cv.nc = 0;
+            bps = g_cv.rate * g_cv.ch * g_cv.bits / 8;
+            /* 앱이 미리 쌓아 둔 만큼 소리가 늦게 남 → 앞에 조용함 넣기 */
+            lat = bps ? (DWORD)((unsigned long long)g_shm->queued * 1000 / bps) : 0;
+            if (lat > 1000) lat = 1000;
+            done = out_ms();
+            if (done < lat) put_silence_ms(lat - done);
+            else if (done > lat) skipBytes = (DWORD)((unsigned long long)(done - lat) * bps / 1000);  /* 이미 조용함으로 채운 만큼 건너뜀 */
+            skipBytes -= skipBytes % (g_cv.ch * g_cv.bits / 8);
+            fmtOk = 1;
+            snd_log("app sound %lu Hz, %lu ch, state %lu", g_cv.rate, g_cv.ch, g_shm->fmt_state);
+        }
+        w = g_shm->wpos;
+        if (w - rpos > CAP_RING) rpos = w - CAP_RING;     /* 너무 밀리면 버림 */
+        if (fmtOk) {
+            n = w - rpos;
+            if (skipBytes) {
+                DWORD k = n < skipBytes ? n : skipBytes;
+                rpos += k; skipBytes -= k; n -= k;
+            }
+            while (n) {
+                DWORD off = rpos % CAP_RING, k = CAP_RING - off;
+                if (k > n) k = n;
+                conv_bytes((const unsigned char *)g_shm->data + off, k);
+                rpos += k; n -= k;
+            }
+            conv_flush();
+            /* 앱이 소리를 멈췄으면(일시 정지 등) 조용함으로 시간을 맞춤 */
+            if (el > out_ms() + 700) put_silence_ms(el - 300 - out_ms());
+        } else if (el > 3000 && el > out_ms() + 2500) {
+            put_silence_ms(el - 2000 - out_ms());          /* 형식을 아직 모름: 조용함으로 자리만 */
+        }
+        if (R.err) break;
+    }
+    conv_flush();
+    return 0;
+}
+
+static void app_audio_start(void)
+{
+    g_injectRes = 0;
+    R.outFrames = 0;
+    if (!R.tpid || !shm_open()) { if (!R.tpid) snd_log("no target app (foreground is shell or this app)", 0, 0, 0); g_injectRes = -9; return; }
+    g_shm->active = 0;
+    g_shm->target_pid = R.tpid;
+    g_shm->writes = 0;
+    g_injectRes = inject(R.tpid);
+    g_shm->active = 1;
+    g_aath = CreateThread(NULL, 0, app_audio_thread, NULL, 0, NULL);
+}
+
+static void app_audio_stop(void)
+{
+    if (g_aath) { WaitForSingleObject(g_aath, 3000); CloseHandle(g_aath); g_aath = NULL; }
+    if (g_shm) {
+        g_shm->active = 0;
+        snd_log("record end: writes %lu, audio %lu ms", g_shm->writes, out_ms(), 0);
+    }
+}
+
 static DWORD WINAPI rec_thread(LPVOID p)
 {
     Grab g;
@@ -596,7 +839,8 @@ static DWORD WINAPI rec_thread(LPVOID p)
     if (R.err) { free(jbuf); grab_free(&g); PostMessageW(g_hwnd, WM_RECDONE, 0, 0); return 0; }
     interval = 1000 / (DWORD)R.fps;
     R.t0 = GetTickCount();
-    if (R.mic && !audio_start()) R.mic = 0;
+    if (R.mic == 1 && !audio_start()) R.mic = 0;
+    if (R.mic == 2) app_audio_start();
 
     while (!R.stop && !R.err) {
         DWORD now = GetTickCount() - R.t0, due = n * interval;
@@ -630,6 +874,7 @@ static DWORD WINAPI rec_thread(LPVOID p)
     }
     R.elapsed = GetTickCount() - R.t0;
     audio_stop();
+    app_audio_stop();
     EnterCriticalSection(&R.cs);
     rec_close_file();
     LeaveCriticalSection(&R.cs);
@@ -654,6 +899,7 @@ static void rec_begin(void)
     R.half = g_set.size == 0;
     R.quality = g_set.qual ? 80 : 60;
     R.mic = g_set.mic;
+    R.tpid = R.mic == 2 ? pick_target() : 0;
     R.on = 1;
     R.th = CreateThread(NULL, 0, rec_thread, NULL, 0, NULL);
     if (!R.th) { R.on = 0; show_toast(L"녹화를 시작할 수 없습니다", 2000); return; }
@@ -686,6 +932,9 @@ static void rec_finished(void)
         _snwprintf(s, 160, L"녹화 저장 (%lu:%02lu, 파일 %d개)", (unsigned long)(sec / 60), (unsigned long)(sec % 60), R.part + 1);
     else
         _snwprintf(s, 160, L"녹화 저장: %s (%lu:%02lu)", base_name(R.first), (unsigned long)(sec / 60), (unsigned long)(sec % 60));
+    if (R.mic == 2 && !R.err) {
+        if (g_injectRes < 0 || !g_shm || !g_shm->writes) wcscat(s, L" · 앱 소리 못 잡음");
+    }
     if (R.shots == 0 && R.first[0]) DeleteFileW(R.first);
     show_toast(s, 2500);
     if (g_autoCol && g_set.fl_col) float_expand();
@@ -1277,7 +1526,7 @@ static int g_play, g_shown = -1;
 static DWORD g_posMs, g_t0, g_durMs;
 static HWAVEOUT g_hwo;
 #define PB_N   6
-#define PB_LEN (11025 * 2 / 4)
+#define PB_LEN 16384
 static WAVEHDR g_pwh[PB_N];
 static char *g_pbuf;
 static int g_aChunk; static DWORD g_aOff;
@@ -1667,11 +1916,11 @@ static void draw_main(void)
         time_text(t, 20, R.elapsed);
         size_text(sz, 20, R.bytes);
         _snwprintf(s1, 120, L"녹화 끝내기  %s", t);
-        _snwprintf(s2, 120, L"장면 %lu장 · %s%s", (unsigned long)R.shots, sz, R.mic ? L" · 마이크" : L"");
+        _snwprintf(s2, 120, L"장면 %lu장 · %s%s", (unsigned long)R.shots, sz, R.mic == 1 ? L" · 마이크" : R.mic == 2 ? L" · 앱 소리" : L"");
         big_button(x, y, w, bh, B_REC, 2, s1, s2, C_REC);
     } else {
         _snwprintf(s2, 120, L"%s · 초당 %d장%s", g_set.size ? L"원본 크기" : L"절반 크기", FPSS[g_set.fps],
-                   g_set.mic ? L" · 마이크 소리" : L"");
+                   g_set.mic == 1 ? L" · 마이크 소리" : g_set.mic == 2 ? L" · 앱 소리" : L"");
         big_button(x, y, w, bh, B_REC, 1, L"화면 녹화", s2, C_CARD);
     }
     y += bh + S(10);
@@ -1736,7 +1985,8 @@ static void draw_settings(void)
     _snwprintf(v, 40, L"%d장", FPSS[g_set.fps]);
     y = set_row(y, B_S_FPS, L"초당 장면", v, C_LINE);
     y = set_row(y, B_S_QUAL, L"화질", g_set.qual ? L"높음" : L"보통", C_LINE);
-    y = set_row(y, B_S_MIC, L"마이크 소리", g_set.mic ? L"녹음" : L"안 함", g_set.mic ? C_OK : C_SUB);
+    y = set_row(y, B_S_MIC, L"녹음할 소리", g_set.mic == 2 ? L"앱 소리 (게임)" : g_set.mic == 1 ? L"마이크" : L"안 함",
+                g_set.mic ? C_OK : C_SUB);
     y = set_row(y, B_S_FLHIDE, L"녹화하면 단추 접기", g_set.fl_hide ? L"접기 (화살표만)" : L"그대로", C_LINE);
     text(fSmall, C_ACCENT, S(14), y, W, S(20), L"단추 지정 (다시 누르면 지움)", 0); y += S(22);
     if (g_assign == 1) wcscpy(v, L"단추를 누르세요…"); else key_name(g_set.key_shot, v, 40);
@@ -1746,7 +1996,8 @@ static void draw_settings(void)
     y += para(fSmall, C_DIM, S(14), y, W - S(28),
               L"· 지정한 단추는 다른 앱을 쓰는 중에도 바로 캡처/녹화합니다 (원래 기능 대신).\n"
               L"· 녹화 키는 한 번 = 시작, 한 번 더 = 끝.\n"
-              L"· 기기 안의 소리(게임 소리)는 녹음되지 않습니다. 마이크 소리만 됩니다.", 1) + S(8);
+              L"· 앱 소리: 녹화를 시작할 때 앞에 있던 앱(게임·에뮬레이터)의 소리를 그대로 넣습니다. "
+              L"처음 1~2초는 소리 형식을 알아내느라 조용할 수 있습니다.", 1) + S(8);
     g_contentH = y + g_scroll - top;
     SelectClipRgn(g_dc, NULL);
     DeleteObject(rg);
@@ -2107,7 +2358,7 @@ static void act(int id)
     case B_S_SIZE: if (!R.on) g_set.size ^= 1; else show_toast(L"녹화 중에는 바꿀 수 없습니다", 1500); break;
     case B_S_FPS: if (!R.on) g_set.fps = (g_set.fps + 1) % 3; else show_toast(L"녹화 중에는 바꿀 수 없습니다", 1500); break;
     case B_S_QUAL: if (!R.on) g_set.qual ^= 1; else show_toast(L"녹화 중에는 바꿀 수 없습니다", 1500); break;
-    case B_S_MIC: if (!R.on) g_set.mic ^= 1; else show_toast(L"녹화 중에는 바꿀 수 없습니다", 1500); break;
+    case B_S_MIC: if (!R.on) g_set.mic = g_set.mic == 2 ? 0 : g_set.mic == 0 ? 1 : 2; else show_toast(L"녹화 중에는 바꿀 수 없습니다", 1500); break;
     case B_S_FLHIDE: g_set.fl_hide ^= 1; float_update(); break;
     case B_S_KSHOT:
         if (g_assign == 1) assign_end();
@@ -2348,6 +2599,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int show)
     slash = wcsrchr(g_exeDir, L'\\');
     if (slash) slash[1] = 0; else wcscpy(g_exeDir, L"\\");
     _snwprintf(g_iniPath, MAX_PATH, L"%sM480Cap.ini", g_exeDir);
+    _snwprintf(g_hookPath, MAX_PATH, L"%sM480CapHook.dll", g_exeDir);
     load_settings();
     find_dir();
     InitializeCriticalSection(&R.cs);

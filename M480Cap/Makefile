@@ -8,7 +8,11 @@ CFLAGS  := -O2 -march=armv5te -mtune=arm1136j-s -D_WIN32_WCE=0x0502 -DUNICODE -D
 LDFLAGS := -static -Wl,--major-subsystem-version=5,--minor-subsystem-version=2
 SRCS    := src/cap.c src/jpeg.c src/avi.c src/png.c src/miniz/miniz.c src/miniz/miniz_tdef.c
 
-all: M480Cap.exe
+all: M480Cap.exe M480CapHook.dll
+
+M480CapHook.dll: src/hook.c src/hookshm.h
+	$(CC) -O2 -march=armv5te -mtune=arm1136j-s -D_WIN32_WCE=0x0502 -DUNICODE -D_UNICODE -Wall -shared -static-libgcc -o $@ src/hook.c $(LDFLAGS)
+	$(STRIP) $@
 
 res.o: res/m480cap.rc res/m480cap.ico
 	$(WINDRES) -I res $< -o $@
@@ -30,4 +34,4 @@ test:
 	gcc -O2 -o test/t_avi test/t_avi.c src/avi.c src/jpeg.c -lm
 
 clean:
-	rm -f M480Cap.exe M480Cap-preview.exe res.o test/t_jpeg test/t_avi
+	rm -f M480Cap.exe M480CapHook.dll M480Cap-preview.exe res.o test/t_jpeg test/t_avi
