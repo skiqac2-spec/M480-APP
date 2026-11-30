@@ -1,6 +1,11 @@
 # M480-APP 파일 목록 (M480Web '내 파일함'이 읽음)
 # 형식: @그룹ID<TAB>제목<TAB>날짜  /  파일경로(이 폴더 기준)<TAB>크기(자동)<TAB>설명<TAB>휴대폰에 저장될 경로(생략 가능)
 # files.txt 는 tools/update_manifest.py 가 이 파일로부터 만든다.
+@M480Share	M480 PC 주고받기 1.0 (와이파이로 PC↔M480, 캡처 자동 보내기)	2026-12-01 새 앱
+M480Share/M480Share.cab	35927	설치 파일 - 누르면 설치
+M480Share/M480Share.exe	66048	설치 없이 쓰는 실행 파일
+M480Share/M480Share_PC.exe	120846	PC 에서 켜는 프로그램 (PC 로 옮겨서 실행)
+M480Share/README.txt	3995	사용 설명서 (처음 연결·방화벽 허용·안 될 때)
 @M480Files	M480 파일 1.0 (아이폰 '파일' 앱 모양 탐색기, 쉬운 이동·복사, 압축 풀기)	2026-12-01 새로 나옴
 M480Files/M480Files.cab	180936	설치 파일 - 누르면 설치
 M480Files/M480Files.exe	318976	설치 없이 쓰는 실행 파일
