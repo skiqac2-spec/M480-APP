@@ -1,0 +1,5 @@
+sample/games/*/cache/
+sample/games/*/*.sav
+sample/games/*/error.txt
+out/
+cab/
