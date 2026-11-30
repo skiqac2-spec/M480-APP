@@ -1,6 +1,66 @@
 # M480-APP 파일 목록 (M480Web '내 파일함'이 읽음)
 # 형식: @그룹ID<TAB>제목<TAB>날짜  /  파일경로(이 폴더 기준)<TAB>크기(자동)<TAB>설명<TAB>휴대폰에 저장될 경로(생략 가능)
 # files.txt 는 tools/update_manifest.py 가 이 파일로부터 만든다.
+@M480Novel	M480 노벨 엔진 1.0 (비주얼노벨 + 드래곤퀘스트식 전투, 그림·스크립트 바꿔 쓰기)	2026-12-01 새로 나옴 + 샘플 '별조각 이야기'
+M480Novel/M480Novel.exe	150016	엔진 실행 파일 (게임 폴더와 함께 저장 카드에)
+M480Novel/M480Novel.cab	87238	설치 파일 (시작 메뉴 바로 가기)
+../M480Novel/README.txt	2495	사용 설명서 (조작·저장)	M480Novel/README.txt
+../M480Novel/만들기 안내.txt	9472	내 게임 만드는 법 (그림 규격·스크립트 명령)	M480Novel/만들기 안내.txt
+../M480Novel/sample/games/starshard/game.txt	969	샘플: 게임 설정	M480Novel/games/starshard/game.txt
+../M480Novel/sample/games/starshard/bg/title.jpg	16374	샘플: 배경 그림	M480Novel/games/starshard/bg/title.jpg
+../M480Novel/sample/games/starshard/bg/깊은숲.jpg	12848	샘플: 배경 그림	M480Novel/games/starshard/bg/깊은숲.jpg
+../M480Novel/sample/games/starshard/bg/마을.jpg	18916	샘플: 배경 그림	M480Novel/games/starshard/bg/마을.jpg
+../M480Novel/sample/games/starshard/bg/숲.jpg	14571	샘플: 배경 그림	M480Novel/games/starshard/bg/숲.jpg
+../M480Novel/sample/games/starshard/bg/여관.jpg	11175	샘플: 배경 그림	M480Novel/games/starshard/bg/여관.jpg
+../M480Novel/sample/games/starshard/bg/지도.jpg	20579	샘플: 배경 그림	M480Novel/games/starshard/bg/지도.jpg
+../M480Novel/sample/games/starshard/bgm/battle.wav	635084	샘플: 배경 음악	M480Novel/games/starshard/bgm/battle.wav
+../M480Novel/sample/games/starshard/bgm/boss.wav	264644	샘플: 배경 음악	M480Novel/games/starshard/bgm/boss.wav
+../M480Novel/sample/games/starshard/bgm/field.wav	962224	샘플: 배경 음악	M480Novel/games/starshard/bgm/field.wav
+../M480Novel/sample/games/starshard/bgm/title.wav	1134044	샘플: 배경 음악	M480Novel/games/starshard/bgm/title.wav
+../M480Novel/sample/games/starshard/bgm/town.wav	705644	샘플: 배경 음악	M480Novel/games/starshard/bgm/town.wav
+../M480Novel/sample/games/starshard/bgm/win.wav	105884	샘플: 배경 음악	M480Novel/games/starshard/bgm/win.wav
+../M480Novel/sample/games/starshard/chara/루미/기본.png	51353	샘플: 인물 그림	M480Novel/games/starshard/chara/루미/기본.png
+../M480Novel/sample/games/starshard/chara/루미/놀람.png	51683	샘플: 인물 그림	M480Novel/games/starshard/chara/루미/놀람.png
+../M480Novel/sample/games/starshard/chara/루미/슬픔.png	49996	샘플: 인물 그림	M480Novel/games/starshard/chara/루미/슬픔.png
+../M480Novel/sample/games/starshard/chara/루미/얼굴.png	10718	샘플: 인물 그림	M480Novel/games/starshard/chara/루미/얼굴.png
+../M480Novel/sample/games/starshard/chara/루미/웃음.png	49032	샘플: 인물 그림	M480Novel/games/starshard/chara/루미/웃음.png
+../M480Novel/sample/games/starshard/chara/루미/화남.png	50426	샘플: 인물 그림	M480Novel/games/starshard/chara/루미/화남.png
+../M480Novel/sample/games/starshard/chara/루미_변신/기본.png	59684	샘플: 인물 그림	M480Novel/games/starshard/chara/루미_변신/기본.png
+../M480Novel/sample/games/starshard/chara/루미_변신/얼굴.png	10401	샘플: 인물 그림	M480Novel/games/starshard/chara/루미_변신/얼굴.png
+../M480Novel/sample/games/starshard/chara/루미_변신/웃음.png	57743	샘플: 인물 그림	M480Novel/games/starshard/chara/루미_변신/웃음.png
+../M480Novel/sample/games/starshard/chara/루미_변신/화남.png	58964	샘플: 인물 그림	M480Novel/games/starshard/chara/루미_변신/화남.png
+../M480Novel/sample/games/starshard/chara/세나/기본.png	50725	샘플: 인물 그림	M480Novel/games/starshard/chara/세나/기본.png
+../M480Novel/sample/games/starshard/chara/세나/놀람.png	51285	샘플: 인물 그림	M480Novel/games/starshard/chara/세나/놀람.png
+../M480Novel/sample/games/starshard/chara/세나/슬픔.png	49111	샘플: 인물 그림	M480Novel/games/starshard/chara/세나/슬픔.png
+../M480Novel/sample/games/starshard/chara/세나/얼굴.png	10122	샘플: 인물 그림	M480Novel/games/starshard/chara/세나/얼굴.png
+../M480Novel/sample/games/starshard/chara/세나/웃음.png	48306	샘플: 인물 그림	M480Novel/games/starshard/chara/세나/웃음.png
+../M480Novel/sample/games/starshard/chara/세나/화남.png	49921	샘플: 인물 그림	M480Novel/games/starshard/chara/세나/화남.png
+../M480Novel/sample/games/starshard/chara/토토/기본.png	42782	샘플: 인물 그림	M480Novel/games/starshard/chara/토토/기본.png
+../M480Novel/sample/games/starshard/chara/토토/놀람.png	42998	샘플: 인물 그림	M480Novel/games/starshard/chara/토토/놀람.png
+../M480Novel/sample/games/starshard/chara/토토/얼굴.png	11382	샘플: 인물 그림	M480Novel/games/starshard/chara/토토/얼굴.png
+../M480Novel/sample/games/starshard/chara/토토/웃음.png	41913	샘플: 인물 그림	M480Novel/games/starshard/chara/토토/웃음.png
+../M480Novel/sample/games/starshard/data/enemies.txt	986	샘플: RPG 자료	M480Novel/games/starshard/data/enemies.txt
+../M480Novel/sample/games/starshard/data/items.txt	759	샘플: RPG 자료	M480Novel/games/starshard/data/items.txt
+../M480Novel/sample/games/starshard/data/map.txt	1112	샘플: RPG 자료	M480Novel/games/starshard/data/map.txt
+../M480Novel/sample/games/starshard/data/party.txt	895	샘플: RPG 자료	M480Novel/games/starshard/data/party.txt
+../M480Novel/sample/games/starshard/data/skills.txt	1824	샘플: RPG 자료	M480Novel/games/starshard/data/skills.txt
+../M480Novel/sample/games/starshard/enemy/그림자늑대.png	60279	샘플: 적 그림	M480Novel/games/starshard/enemy/그림자늑대.png
+../M480Novel/sample/games/starshard/enemy/박쥐.png	15377	샘플: 적 그림	M480Novel/games/starshard/enemy/박쥐.png
+../M480Novel/sample/games/starshard/enemy/버섯.png	15154	샘플: 적 그림	M480Novel/games/starshard/enemy/버섯.png
+../M480Novel/sample/games/starshard/enemy/젤리.png	25800	샘플: 적 그림	M480Novel/games/starshard/enemy/젤리.png
+../M480Novel/sample/games/starshard/script/deep_end.txt	1619	샘플: 이야기 스크립트	M480Novel/games/starshard/script/deep_end.txt
+../M480Novel/sample/games/starshard/script/forest_end.txt	1212	샘플: 이야기 스크립트	M480Novel/games/starshard/script/forest_end.txt
+../M480Novel/sample/games/starshard/script/start.txt	2775	샘플: 이야기 스크립트	M480Novel/games/starshard/script/start.txt
+../M480Novel/sample/games/starshard/script/town.txt	1300	샘플: 이야기 스크립트	M480Novel/games/starshard/script/town.txt
+../M480Novel/sample/games/starshard/se/cancel.wav	4454	샘플: 효과음	M480Novel/games/starshard/se/cancel.wav
+../M480Novel/sample/games/starshard/se/cursor.wav	1808	샘플: 효과음	M480Novel/games/starshard/se/cursor.wav
+../M480Novel/sample/games/starshard/se/damage.wav	11068	샘플: 효과음	M480Novel/games/starshard/se/damage.wav
+../M480Novel/sample/games/starshard/se/heal.wav	19888	샘플: 효과음	M480Novel/games/starshard/se/heal.wav
+../M480Novel/sample/games/starshard/se/hit.wav	7100	샘플: 효과음	M480Novel/games/starshard/se/hit.wav
+../M480Novel/sample/games/starshard/se/magic.wav	17684	샘플: 효과음	M480Novel/games/starshard/se/magic.wav
+../M480Novel/sample/games/starshard/se/ok.wav	5336	샘플: 효과음	M480Novel/games/starshard/se/ok.wav
+../M480Novel/sample/games/starshard/se/transform.wav	39734	샘플: 효과음	M480Novel/games/starshard/se/transform.wav
+../M480Novel/sample/games/starshard/se/걸음.wav	3572	샘플: 효과음	M480Novel/games/starshard/se/걸음.wav
 @M480Share	M480 PC 주고받기 1.0 (와이파이로 PC↔M480, 캡처 자동 보내기)	2026-12-01 새 앱
 M480Share/M480Share.cab	35927	설치 파일 - 누르면 설치
 M480Share/M480Share.exe	66048	설치 없이 쓰는 실행 파일
