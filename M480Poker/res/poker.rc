@@ -1,0 +1,3 @@
+#include <windows.h>
+1 ICON "poker.ico"
+HI_RES_AWARE CEUX {1}

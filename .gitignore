@@ -46,3 +46,9 @@ M480Cap/M480CapHook.dll
 M480Files/build/
 M480Files/M480Files.exe
 M480Files/out/
+M480Poker/BlindPoker.exe
+M480Poker/BlindPoker_PC.exe
+M480Poker/res.o
+M480Poker/out/
+M480Poker/test/preview/shots/
+M480Poker/res/icon_preview.png
