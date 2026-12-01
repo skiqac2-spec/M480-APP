@@ -123,8 +123,9 @@ int imgdec_info(const unsigned char *d, int len, int *w, int *h)
 	return *w > 0 && *h > 0;
 }
 
-/* decode to packed RGB24 (3 bytes/pixel) */
-static unsigned char *decode_rgb(const unsigned char *d, int len, int *w, int *h, char *err, int errlen)
+/* decode to packed RGB24 (3 bytes/pixel), or 8-bit gray (*bpp = 1) for grayscale files
+ * so that big black-and-white scans need a third of the memory */
+static unsigned char *decode_rgb(const unsigned char *d, int len, int *w, int *h, int *bpp, char *err, int errlen)
 {
 	if (is_webp(d, len)) {
 		simplewebp *wp = NULL;
@@ -140,13 +141,15 @@ static unsigned char *decode_rgb(const unsigned char *d, int len, int *w, int *h
 		simplewebp_unload(wp);
 		if (e != SIMPLEWEBP_NO_ERROR) { big_free(px); _snprintf(err, errlen, "WebP 해독 실패"); return NULL; }
 		*w = (int)ww; *h = (int)hh;
+		*bpp = 3;
 		return px;
 	} else {
 		int comp;
 		unsigned char *px;
 		if (!stbi_info_from_memory(d, len, w, h, &comp)) { _snprintf(err, errlen, "지원하지 않는 형식"); return NULL; }
-		if ((long)*w * *h > IMG_MAX_SRC_PIXELS) { _snprintf(err, errlen, "너무 큰 이미지 (%dx%d)", *w, *h); return NULL; }
-		px = stbi_load_from_memory(d, len, w, h, &comp, 3);
+		*bpp = (comp == 1 || comp == 2) ? 1 : 3;
+		if ((long)*w * *h > (*bpp == 1 ? IMG_MAX_GRAY_PIXELS : IMG_MAX_SRC_PIXELS)) { _snprintf(err, errlen, "너무 큰 이미지 (%dx%d)", *w, *h); return NULL; }
+		px = stbi_load_from_memory(d, len, w, h, &comp, *bpp);
 		if (!px) { _snprintf(err, errlen, "해독 실패 (%s)", stbi_failure_reason() ? stbi_failure_reason() : "?"); return NULL; }
 		return px;
 	}
@@ -156,13 +159,15 @@ static unsigned char *decode_rgb(const unsigned char *d, int len, int *w, int *h
 
 unsigned short *imgdec_decode(const unsigned char *d, int len, int tw, int *th_out, char *err, int errlen)
 {
-	int w, h, th, x, y;
+	int w, h, th, x, y, bpp = 3, gi, bi;
 	unsigned char *px;
 	unsigned short *out;
 	int *xs0, *xs1;
 	err[0] = 0;
-	px = decode_rgb(d, len, &w, &h, err, errlen);
+	px = decode_rgb(d, len, &w, &h, &bpp, err, errlen);
 	if (!px) return NULL;
+	gi = bpp == 3 ? 1 : 0;   /* green / blue byte offsets (gray: all 0) */
+	bi = bpp == 3 ? 2 : 0;
 	if (tw < 1) tw = 1;
 	th = (int)(((long long)h * tw + w / 2) / w);
 	if (th < 1) th = 1;
@@ -195,8 +200,8 @@ unsigned short *imgdec_decode(const unsigned char *d, int len, int tw, int *th_o
 				int stepx = (sx1 - sx0 + 3) / 4;
 				if (stepx < 1) stepx = 1;
 				for (sy = sy0; sy < sy1; sy += stepy) {
-					const unsigned char *p = px + ((size_t)sy * w + sx0) * 3;
-					for (sx = sx0; sx < sx1; sx += stepx, p += 3 * stepx) { r += p[0]; g += p[1]; b += p[2]; n++; }
+					const unsigned char *p = px + ((size_t)sy * w + sx0) * bpp;
+					for (sx = sx0; sx < sx1; sx += stepx, p += bpp * stepx) { r += p[0]; g += p[gi]; b += p[bi]; n++; }
 				}
 				o[x] = RGB565(r / n, g / n, b / n);
 			}
@@ -219,14 +224,15 @@ unsigned short *imgdec_decode(const unsigned char *d, int len, int tw, int *th_o
 			y0 = (int)(fy >> 8); wy = (int)(fy & 255);
 			if (y0 >= h - 1) { y0 = h - 1; wy = 0; }
 			y1 = y0 + 1 < h ? y0 + 1 : y0;
-			r0 = px + (size_t)y0 * w * 3;
-			r1 = px + (size_t)y1 * w * 3;
+			r0 = px + (size_t)y0 * w * bpp;
+			r1 = px + (size_t)y1 * w * bpp;
 			for (x = 0; x < tw; x++) {
 				int x0 = xs0[x], wx = xs1[x], x1 = x0 + 1 < w ? x0 + 1 : x0, c;
 				unsigned v[3];
 				for (c = 0; c < 3; c++) {
-					int a = r0[x0 * 3 + c] * (256 - wx) + r0[x1 * 3 + c] * wx;
-					int b = r1[x0 * 3 + c] * (256 - wx) + r1[x1 * 3 + c] * wx;
+					int o = c == 0 ? 0 : c == 1 ? gi : bi;
+					int a = r0[x0 * bpp + o] * (256 - wx) + r0[x1 * bpp + o] * wx;
+					int b = r1[x0 * bpp + o] * (256 - wx) + r1[x1 * bpp + o] * wx;
 					v[c] = (unsigned)((a * (256 - wy) + b * wy) >> 16);
 				}
 				o[x] = RGB565(v[0], v[1], v[2]);

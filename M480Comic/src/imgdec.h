@@ -18,5 +18,6 @@ int imgdec_info(const unsigned char *d, int len, int *w, int *h);
 unsigned short *imgdec_decode(const unsigned char *d, int len, int tw, int *th_out, char *err, int errlen);
 
 #define IMG_MAX_SRC_PIXELS 4200000L  /* source image limit (e.g. 700 x 6000) */
+#define IMG_MAX_GRAY_PIXELS 9000000L /* grayscale scans (e.g. 2400 x 3600) */
 
 #endif

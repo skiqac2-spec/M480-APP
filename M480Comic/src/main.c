@@ -11,11 +11,12 @@
 #include "url.h"
 #include "extract.h"
 #include "imgdec.h"
+#include "local.h"
 #include <stdio.h>
 
 #define APPNAME   L"M480Comic"
 #define VIEWCLASS L"M480ComicView"
-#define VERSION   "1.2"
+#define VERSION   "1.3"
 
 #define WM_APP_PAGE  (WM_APP + 1)
 #define WM_APP_ITEM  (WM_APP + 2)
@@ -50,7 +51,7 @@
 
 enum { M_ADDR = 1000, M_RELOAD, M_NEXT, M_PREV, M_MODE0, M_MODE1, M_Z100, M_Z150, M_Z200, M_FULL, M_SMALL,
        M_ADDBM, M_BMLIST, M_HIST, M_LINKS, M_TOP, M_BOTTOM, M_SAVE, M_UA0, M_UA1, M_UA2, M_INFO, M_EXIT,
-       M_BACK, M_DELITEM, M_CLOSELIST, M_COOKIES };
+       M_BACK, M_DELITEM, M_CLOSELIST, M_COOKIES, M_FILES, M_RTL, M_LISTBACK };
 
 static const char *g_uas[3] = {
 	"Mozilla/5.0 (Linux; Android 10; SM-G960N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36",
@@ -79,6 +80,8 @@ typedef struct {
 	int dec_fail_tw;           /* target width a decode failed at */
 	int is_small;               /* tiny image (icon/banner): hidden unless g_show_small */
 	int y, dw, dh;             /* layout in scroll mode */
+	WCHAR *lpath;              /* local folder book: the image file itself */
+	int evicted;               /* local archive: extracted file removed to save space (size still known) */
 } Item;
 
 static CRITICAL_SECTION g_cs;
@@ -117,6 +120,14 @@ static int g_show_small;
 static int g_auto_small;       /* page has only small images: show them */
 static int g_full;
 static int g_ua;
+static int g_rtl;              /* one-per-screen: right-to-left page turning (Japanese manga) */
+
+/* local books (SD card) */
+static Book *g_book;           /* current local book, NULL for web pages */
+static WCHAR g_dir[MAX_PATH];  /* file browser folder */
+static DirEnt *g_dents; static int g_ndents, g_dir_imgs;
+static WCHAR g_open_file[MAX_PATH]; /* open folder book at this image */
+static int is_local_url(const char *u) { return u && !strncmp(u, "file:", 5); }
 
 /* view */
 static int g_scroll, g_scrollx, g_content_h, g_content_w;
@@ -136,7 +147,7 @@ typedef struct { char *url; char *title; int item; } Mark;
 #define MAXBM 100
 static Mark g_hist[MAXHIST]; static int g_nhist;
 static Mark g_bm[MAXBM]; static int g_nbm;
-enum { L_NONE, L_HIST, L_BM, L_LINKS };
+enum { L_NONE, L_HIST, L_BM, L_LINKS, L_FILES };
 static int g_list_kind;
 typedef struct { char *url; int item; } BackEnt;
 #define MAXBACK 30
@@ -165,6 +176,9 @@ static HFONT make_font(int px, int bold)
 	lf.lfWeight = bold ? FW_BOLD : FW_NORMAL;
 	lf.lfCharSet = DEFAULT_CHARSET;
 	lf.lfQuality = 5; /* CLEARTYPE_QUALITY (ignored where unsupported) */
+#ifndef _WIN32_WCE
+	wcscpy(lf.lfFaceName, L"Noto Sans CJK KR");   /* PC test build: Korean font under wine */
+#endif
 	return CreateFontIndirectW(&lf);
 }
 
@@ -198,6 +212,13 @@ static void cache_file(WCHAR *out, LONG gen, int idx)
 	WCHAR d[MAX_PATH];
 	cache_dir(d);
 	_snwprintf(out, MAX_PATH, L"%s\\%ld_%d.img", d, (long)gen, idx);
+}
+
+/* file holding item idx: the image itself (folder book) or the cache file. call under g_cs */
+static void item_file(WCHAR *out, LONG gen, int idx)
+{
+	if (idx >= 0 && idx < g_nitems && g_items[idx].lpath) { wcsncpy(out, g_items[idx].lpath, MAX_PATH - 1); out[MAX_PATH - 1] = 0; }
+	else cache_file(out, gen, idx);
 }
 
 static void cache_clean(LONG keep_gen)
@@ -243,7 +264,7 @@ static unsigned char *read_file(const WCHAR *path, int *len)
 static void settings_load(void)
 {
 	WCHAR p[MAX_PATH];
-	char line[200];
+	char line[700];
 	FILE *f;
 	app_path(p, L"settings.ini");
 	f = _wfopen(p, L"rb");
@@ -254,6 +275,14 @@ static void settings_load(void)
 		else if (!strncmp(line, "small=", 6)) g_show_small = atoi(line + 6) ? 1 : 0;
 		else if (!strncmp(line, "full=", 5)) g_full = atoi(line + 5) ? 1 : 0;
 		else if (!strncmp(line, "ua=", 3)) { g_ua = atoi(line + 3); if (g_ua < 0 || g_ua > 2) g_ua = 0; }
+		else if (!strncmp(line, "rtl=", 4)) g_rtl = atoi(line + 4) ? 1 : 0;
+		else if (!strncmp(line, "dir=", 4)) {
+			WCHAR *w;
+			int l = (int)strlen(line);
+			while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = 0;
+			w = utf8_to_w(line + 4, -1, NULL);
+			if (w) { wcsncpy(g_dir, w, MAX_PATH - 1); g_dir[MAX_PATH - 1] = 0; free(w); }
+		}
 	}
 	fclose(f);
 }
@@ -265,7 +294,8 @@ static void settings_save(void)
 	app_path(p, L"settings.ini");
 	f = _wfopen(p, L"wb");
 	if (!f) return;
-	fprintf(f, "mode=%d\r\nzoom=%d\r\nsmall=%d\r\nfull=%d\r\nua=%d\r\n", g_mode, g_zoom, g_show_small, g_full, g_ua);
+	fprintf(f, "mode=%d\r\nzoom=%d\r\nsmall=%d\r\nfull=%d\r\nua=%d\r\nrtl=%d\r\n", g_mode, g_zoom, g_show_small, g_full, g_ua, g_rtl);
+	if (g_dir[0]) { char *d = w_to_utf8(g_dir, -1); if (d) { fprintf(f, "dir=%s\r\n", d); free(d); } }
 	fclose(f);
 }
 
@@ -352,7 +382,7 @@ static void hist_touch(const char *url, const char *title, int item)
 static int focus_item(void);
 static void save_position(void)
 {
-	if (g_url && g_nitems > 0) hist_touch(g_url, g_title, focus_item());
+	if (g_url && g_nitems > 0) { hist_touch(g_url, g_title, focus_item()); marks_save(L"history.txt", g_hist, g_nhist); }
 }
 
 /* ------------------------------------------------------------------ */
@@ -381,6 +411,12 @@ static void dl_progress(void *ctx, int got, int total)
 static int pick_download(void)
 {
 	int i;
+	if (g_book) {
+		/* local book: only prepare pages near the reading position */
+		for (i = g_focus; i < g_nitems && i < g_focus + 12; i++) if (g_items[i].state == IS_WAIT) return i;
+		for (i = g_focus - 1; i >= 0 && i >= g_focus - 4; i--) if (g_items[i].state == IS_WAIT) return i;
+		return -1;
+	}
 	for (i = g_focus; i < g_nitems; i++) if (g_items[i].state == IS_WAIT) return i;
 	for (i = 0; i < g_focus && i < g_nitems; i++) if (g_items[i].state == IS_WAIT) return i;
 	return -1;
@@ -397,7 +433,15 @@ static DWORD WINAPI dl_thread(LPVOID param)
 		HttpResp resp;
 		unsigned char *data;
 		char err[80];
+		Book *bk;
+		WCHAR src[MAX_PATH];
 		EnterCriticalSection(&g_cs);
+		if (g_book && slot) {
+			/* local books use one worker (archives can't be read by two threads) */
+			LeaveCriticalSection(&g_cs);
+			WaitForSingleObject(g_dl_ev, 1000);
+			continue;
+		}
 		idx = pick_download();
 		if (idx < 0) {
 			LeaveCriticalSection(&g_cs);
@@ -413,6 +457,9 @@ static DWORD WINAPI dl_thread(LPVOID param)
 		j->idx = idx;
 		j->last_post = 0;
 		cache_file(j->path, j->gen, idx);
+		item_file(src, j->gen, idx);
+		bk = g_book;
+		if (bk) book_ref(bk);
 		memset(ctl, 0, sizeof *ctl);
 		ctl->progress = dl_progress;
 		ctl->on_headers = dl_on_headers;
@@ -422,19 +469,25 @@ static DWORD WINAPI dl_thread(LPVOID param)
 
 		memset(&resp, 0, sizeof resp);
 		err[0] = 0;
-		ok = http_request(url, "GET", NULL, 0, NULL, ref, &resp, ctl, 16 * 1024 * 1024);
-		if (resp.sink) { fclose((FILE *)resp.sink); resp.sink = NULL; }
-		if (ok && resp.status >= 200 && resp.status < 300 && resp.body.len > 0) {
-			/* body arrived in memory (compressed transfer): write it out */
-			FILE *f = _wfopen(j->path, L"wb");
-			if (f) { fwrite(resp.body.p, 1, resp.body.len, f); fclose(f); }
+		if (bk) {
+			/* SD card book: folder image is read in place, archive image is extracted to the cache */
+			if (!book_is_folder(bk)) book_extract(bk, idx, j->path, err, sizeof err);
+			book_unref(bk);
+		} else {
+			ok = http_request(url, "GET", NULL, 0, NULL, ref, &resp, ctl, 16 * 1024 * 1024);
+			if (resp.sink) { fclose((FILE *)resp.sink); resp.sink = NULL; }
+			if (ok && resp.status >= 200 && resp.status < 300 && resp.body.len > 0) {
+				/* body arrived in memory (compressed transfer): write it out */
+				FILE *f = _wfopen(j->path, L"wb");
+				if (f) { fwrite(resp.body.p, 1, resp.body.len, f); fclose(f); }
+			}
+			if (!ok) _snprintf(err, sizeof err, "%s", resp.err[0] ? resp.err : "받기 실패");
+			else if (resp.status < 200 || resp.status >= 300) _snprintf(err, sizeof err, "서버 오류 %d", resp.status);
+			http_resp_free(&resp);
 		}
-		if (!ok) _snprintf(err, sizeof err, "%s", resp.err[0] ? resp.err : "받기 실패");
-		else if (resp.status < 200 || resp.status >= 300) _snprintf(err, sizeof err, "서버 오류 %d", resp.status);
-		http_resp_free(&resp);
 		data = NULL; len = 0;
 		if (!err[0]) {
-			data = read_file(j->path, &len);
+			data = read_file(src, &len);
 			if (!data) _snprintf(err, sizeof err, "빈 파일");
 			else if (!imgdec_info(data, len, &w, &h)) {
 				if (len > 4 && (data[0] == '<' || data[0] == ' ' || data[0] == '\n')) _snprintf(err, sizeof err, "이미지가 아님 (웹페이지)");
@@ -449,8 +502,9 @@ static DWORD WINAPI dl_thread(LPVOID param)
 			if (!err[0]) {
 				it->state = IS_READY;
 				it->ow = w; it->oh = h;
-				it->is_small = (w < 160 || h < 120);
-			} else if (!ctl->abort && ++it->tries < 2) {
+				it->evicted = 0;
+				it->is_small = bk ? 0 : (w < 160 || h < 120);
+			} else if (!bk && !ctl->abort && ++it->tries < 2) {
 				it->state = IS_WAIT;   /* one automatic retry */
 			} else {
 				it->state = IS_FAIL;
@@ -459,7 +513,7 @@ static DWORD WINAPI dl_thread(LPVOID param)
 			}
 			PostMessageW(g_view, WM_APP_ITEM, (WPARAM)j->gen, idx);
 		}
-		if (err[0]) DeleteFileW(j->path);
+		if (err[0] && !bk) DeleteFileW(j->path);
 		j->idx = -1;
 		LeaveCriticalSection(&g_cs);
 		free(url);
@@ -501,7 +555,7 @@ static DWORD WINAPI dec_thread(LPVOID param)
 		}
 		g_items[idx].decoding = 1;
 		gen = g_gen;
-		cache_file(path, gen, idx);
+		item_file(path, gen, idx);
 		LeaveCriticalSection(&g_cs);
 
 		err[0] = 0;
@@ -547,7 +601,51 @@ typedef struct {
 	int is_image;
 	char *title_utf8;
 	char *charset;
+	/* local book */
+	int is_local;
+	Book *book;
+	char *lnext, *lprev;
+	char lerr[200];
 } PageJob;
+
+/* "file:\path" -> wide path */
+static WCHAR *local_path(const char *u)
+{
+	return utf8_to_w(u + 5, -1, NULL);
+}
+
+static char *local_url(const WCHAR *p)
+{
+	char *a = w_to_utf8(p, -1), *u;
+	if (!a) return NULL;
+	u = (char *)malloc(strlen(a) + 6);
+	if (u) { strcpy(u, "file:"); strcat(u, a); }
+	free(a);
+	return u;
+}
+
+static DWORD WINAPI local_thread(LPVOID param)
+{
+	PageJob *j = (PageJob *)param;
+	WCHAR *p = local_path(j->url), *pv = NULL, *nx = NULL;
+	j->is_local = 1;
+	if (p) {
+		size_t l = wcslen(p);
+		while (l > 1 && p[l - 1] == L'\\') p[--l] = 0;
+		j->book = book_open(p, j->lerr, sizeof j->lerr);
+		if (j->book) {
+			const WCHAR *b = wcsrchr(p, L'\\');
+			j->title_utf8 = w_to_utf8(b ? b + 1 : p, -1);
+			book_neighbors(p, &pv, &nx);
+			if (pv) { j->lprev = local_url(pv); free(pv); }
+			if (nx) { j->lnext = local_url(nx); free(nx); }
+		}
+		free(p);
+	} else _snprintf(j->lerr, sizeof j->lerr, "잘못된 경로");
+	j->ok = 1;
+	PostMessageW(g_view, WM_APP_PAGE, 0, (LPARAM)j);
+	return 0;
+}
 
 static DWORD WINAPI page_thread(LPVOID param)
 {
@@ -603,7 +701,7 @@ static char *url_bump(const char *u, int d)
 static void items_free(void)
 {
 	int i;
-	for (i = 0; i < g_nitems; i++) { free(g_items[i].url); big_free(g_items[i].pix); }
+	for (i = 0; i < g_nitems; i++) { free(g_items[i].url); free(g_items[i].lpath); big_free(g_items[i].pix); }
 	free(g_items);
 	g_items = NULL;
 	g_nitems = 0;
@@ -655,6 +753,7 @@ static void navigate(const char *url, int push_back, int restore_item)
 	InterlockedIncrement(&g_gen);
 	for (i = 0; i < 2; i++) g_dlctl[i].abort = 1;
 	items_free();
+	{ Book *old = g_book; g_book = NULL; if (old) book_unref(old); }
 	LeaveCriticalSection(&g_cs);
 	cache_clean(g_gen);
 	links_free();
@@ -672,7 +771,7 @@ static void navigate(const char *url, int push_back, int restore_item)
 	}
 	g_restore_item = restore_item > 0 ? restore_item : -1;
 	g_auto_small = 0;
-	_snprintf(g_msg, sizeof g_msg, "페이지 불러오는 중...");
+	_snprintf(g_msg, sizeof g_msg, is_local_url(url) ? "만화책 여는 중..." : "페이지 불러오는 중...");
 	g_loading = 1;
 	set_addr(url);
 	relayout();
@@ -684,7 +783,7 @@ static void navigate(const char *url, int push_back, int restore_item)
 	j->url = xstrdup(url);
 	j->gen = g_gen;
 	memset(&g_pagectl, 0, sizeof g_pagectl);
-	th = CreateThread(NULL, 0x40000, page_thread, j, THREAD_FLAGS, NULL);
+	th = CreateThread(NULL, 0x40000, is_local_url(url) ? local_thread : page_thread, j, THREAD_FLAGS, NULL);
 	if (th) CloseHandle(th);
 	else { free(j->url); free(j); g_loading = 0; _snprintf(g_msg, sizeof g_msg, "스레드를 만들 수 없음"); view_invalidate(); }
 }
@@ -696,7 +795,45 @@ static void on_page(PageJob *j)
 	g_loading = 0;
 	g_msg[0] = 0;
 	if (j->resp.url && strcmp(j->resp.url, g_url)) { str_set(&g_url, j->resp.url); set_addr(g_url); }
-	if (!j->ok) {
+	if (j->is_local) {
+		if (!j->book) _snprintf(g_msg, sizeof g_msg, "열 수 없습니다\n%s", j->lerr);
+		else {
+			int n = book_count(j->book), folder = book_is_folder(j->book);
+			WCHAR *lp = local_path(g_url);
+			/* file browser continues from the book's folder */
+			if (lp) {
+				size_t l = wcslen(lp);
+				while (l > 1 && lp[l - 1] == L'\\') lp[--l] = 0;
+				wcsncpy(g_dir, lp, MAX_PATH - 1); g_dir[MAX_PATH - 1] = 0;
+				if (!folder) path_parent(g_dir);
+				free(lp);
+			}
+			str_set(&g_title, j->title_utf8);
+			g_next = j->lnext; j->lnext = NULL;
+			g_prev = j->lprev; j->lprev = NULL;
+			g_nav_guess = 0;
+			EnterCriticalSection(&g_cs);
+			g_items = (Item *)calloc(n, sizeof(Item));
+			if (g_items) {
+				for (i = 0; i < n; i++) {
+					const WCHAR *f = book_file(j->book, i);
+					g_items[i].url = xstrdup(book_name(j->book, i));
+					if (f) { g_items[i].lpath = (WCHAR *)malloc((wcslen(f) + 1) * sizeof(WCHAR)); if (g_items[i].lpath) wcscpy(g_items[i].lpath, f); }
+				}
+				g_nitems = n;
+				g_book = j->book;
+				j->book = NULL;
+			}
+			LeaveCriticalSection(&g_cs);
+			if (g_open_file[0] && folder) {
+				char *want = w_to_utf8(g_open_file, -1);
+				for (i = 0; want && i < g_nitems; i++) if (!strcmp(g_items[i].url, want)) { g_restore_item = i; break; }
+				free(want);
+			}
+			if (!g_nitems) _snprintf(g_msg, sizeof g_msg, "메모리 부족");
+		}
+		g_open_file[0] = 0;
+	} else if (!j->ok) {
 		_snprintf(g_msg, sizeof g_msg, "불러오기 실패\n%s", j->resp.err[0] ? j->resp.err : "알 수 없는 오류");
 	} else if (j->resp.status < 200 || j->resp.status >= 300) {
 		_snprintf(g_msg, sizeof g_msg, "서버 오류 %d", j->resp.status);
@@ -754,6 +891,8 @@ static void on_page(PageJob *j)
 	if (g_items) for (i = 0; i < g_nitems; i++) g_items[i].dec_fail_tw = -1;
 	if (g_restore_item >= g_nitems) g_restore_item = -1;
 	hist_touch(g_url, g_title, -1);
+	marks_save(L"history.txt", g_hist, g_nhist);   /* keep the list even if the app is killed */
+	if (j->is_local) settings_save();
 	relayout();
 	if (g_restore_item > 0) {
 		if (g_mode == 0) g_scroll = g_items[g_restore_item].y;
@@ -766,6 +905,8 @@ static void on_page(PageJob *j)
 	view_invalidate();
 	status_invalidate();
 done:
+	if (j->book) book_unref(j->book);
+	free(j->lnext); free(j->lprev);
 	http_resp_free(&j->resp);
 	pageinfo_free(&j->pi);
 	free(j->title_utf8);
@@ -822,7 +963,7 @@ static void relayout(void)
 	for (i = 0; i < g_nitems; i++) {
 		Item *it = &g_items[i];
 		it->y = y;
-		if (it->state == IS_READY && it->ow > 0) {
+		if ((it->state == IS_READY || (it->evicted && it->state != IS_FAIL)) && it->ow > 0) {
 			if (item_hidden(it)) { it->dw = 0; it->dh = 0; }
 			else {
 				it->dw = it->is_small ? (SC(it->ow) < cw ? SC(it->ow) : cw) : cw;
@@ -894,6 +1035,21 @@ static void update_want(void)
 		}
 	}
 	g_nwant = n;
+	/* local archive book: remove extracted pages far from the reading position (saves storage) */
+	if (g_book && !book_is_folder(g_book)) {
+		for (i = 0; i < g_nitems; i++) {
+			Item *it = &g_items[i];
+			int d = i > f ? i - f : f - i;
+			if (it->state == IS_READY && !it->pix && !it->decoding && d > 20) {
+				WCHAR p[MAX_PATH];
+				cache_file(p, g_gen, i);
+				DeleteFileW(p);
+				it->state = IS_WAIT;
+				it->evicted = 1;
+				it->dec_fail_tw = -1;
+			}
+		}
+	}
 	/* hard memory cap: drop the farthest bitmaps */
 	for (;;) {
 		int farthest = -1, fd = -1;
@@ -1009,8 +1165,8 @@ static void draw_footer(HDC dc, int top, int vw)
 	draw_text(dc, s, &r, DT_CENTER | DT_SINGLELINE, RGB(150, 150, 150), g_font);
 	g_btn_prev.left = SC(8); g_btn_prev.right = SC(8) + bw; g_btn_prev.top = top + SC(32); g_btn_prev.bottom = g_btn_prev.top + bh;
 	g_btn_next.left = vw - SC(8) - bw; g_btn_next.right = vw - SC(8); g_btn_next.top = g_btn_prev.top; g_btn_next.bottom = g_btn_prev.bottom;
-	draw_button(dc, &g_btn_prev, "◀ 이전 화", g_prev != NULL);
-	draw_button(dc, &g_btn_next, "다음 화 ▶", g_next != NULL);
+	draw_button(dc, &g_btn_prev, g_book ? "◀ 이전 권" : "◀ 이전 화", g_prev != NULL);
+	draw_button(dc, &g_btn_next, g_book ? "다음 권 ▶" : "다음 화 ▶", g_next != NULL);
 }
 
 static void draw_placeholder(HDC dc, Item *it, int idx, int x, int y, int w, int h)
@@ -1020,6 +1176,7 @@ static void draw_placeholder(HDC dc, Item *it, int idx, int x, int y, int w, int
 	fill_rect(x, y, x + w, y + h, 0x0000);
 	fill_rect(x + SC(4), y + SC(2), x + w - SC(4), y + h - SC(2), it->state == IS_FAIL ? 0x3000 : 0x18C3);
 	if (it->state == IS_FAIL) _snprintf(s, sizeof s, "%d번 이미지 실패\n%s\n(눌러서 다시 시도)", idx + 1, it->err);
+	else if (it->state == IS_LOAD && g_book) _snprintf(s, sizeof s, "%d / %d\n%s", idx + 1, g_nitems, book_is_folder(g_book) ? "읽는 중..." : "꺼내는 중...");
 	else if (it->state == IS_LOAD) {
 		if (it->total > 0) _snprintf(s, sizeof s, "%d / %d\n받는 중 %d%%", idx + 1, g_nitems, (int)((long long)it->got * 100 / it->total));
 		else _snprintf(s, sizeof s, "%d / %d\n받는 중 %dKB", idx + 1, g_nitems, it->got / 1024);
@@ -1061,8 +1218,7 @@ static void paint_view(HDC hdc)
 	if (!g_nitems) {
 		RECT r;
 		const char *m = g_msg[0] ? g_msg :
-			"M480 만화 뷰어 " VERSION "\n\n위 주소창에 만화 페이지 주소를\n입력하고 [이동]을 누르세요.\n\n"
-			"· 보안 인증서 오류는 무시합니다\n· 이미지는 화면에 맞춰 표시\n· 메뉴(오른쪽 소프트키 또는 ≡)\n  > 최근 본 만화 / 즐겨찾기";
+			"M480 만화 뷰어 " VERSION "\n\n[SD카드 만화책]\n메뉴(≡) > SD카드 만화 열기\nZIP·CBZ·RAR·CBR·7Z 또는 그림 폴더\n\n[인터넷 만화]\n위 주소창에 주소 입력 > [이동]\n\n· 그림은 화면에 맞춰 표시\n· 메뉴 > 최근 본 만화 (이어 보기)";
 		r.left = SC(10); r.right = vw - SC(10); r.top = SC(24); r.bottom = vh;
 		draw_text(g_bbdc, m, &r, DT_CENTER | DT_WORDBREAK, RGB(200, 200, 200), g_font_big);
 	} else if (g_mode == 0) {
@@ -1311,6 +1467,113 @@ static void list_add(const char *title, const char *url, const char *extra)
 	buf_free(&b);
 }
 
+/* ---------------- SD card file browser ---------------- */
+static int files_root(void) { return !wcscmp(g_dir, L"\\"); }
+
+static void files_default_dir(void)
+{
+	/* the storage card is a root folder with the TEMPORARY attribute on Windows CE */
+	WIN32_FIND_DATAW fd;
+	HANDLE h = FindFirstFileW(L"\\*", &fd);
+	wcscpy(g_dir, L"\\");
+	if (h == INVALID_HANDLE_VALUE) return;
+	do {
+		if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && (fd.dwFileAttributes & FILE_ATTRIBUTE_TEMPORARY)) {
+			_snwprintf(g_dir, MAX_PATH - 1, L"\\%s", fd.cFileName);
+			break;
+		}
+	} while (FindNextFileW(h, &fd));
+	FindClose(h);
+}
+
+static void files_load(void)
+{
+	int i, n;
+	if (g_dents) dir_free(g_dents, g_ndents);
+	g_dents = NULL; g_ndents = 0; g_dir_imgs = 0;
+	if (!g_dir[0] || !path_is_dir(g_dir)) files_default_dir();
+	n = dir_list(g_dir, &g_dents);
+	if (n < 0) { files_default_dir(); n = dir_list(g_dir, &g_dents); }
+	g_ndents = n > 0 ? n : 0;
+	for (i = 0; i < g_ndents; i++) if (g_dents[i].kind == DE_IMG) g_dir_imgs++;
+}
+
+/* list rows: [..] [view this folder] entries */
+static int files_row_up(void) { return files_root() ? -1 : 0; }
+static int files_row_view(void) { return g_dir_imgs ? (files_root() ? 0 : 1) : -1; }
+static int files_first(void) { return (files_root() ? 0 : 1) + (g_dir_imgs ? 1 : 0); }
+
+static void list_addw(const WCHAR *w)
+{
+	SendMessageW(g_list, LB_ADDSTRING, 0, (LPARAM)w);
+}
+
+static void files_fill(void)
+{
+	WCHAR row[MAX_PATH + 40];
+	int i;
+	if (!files_root()) list_addw(L".. (위 폴더)");
+	if (g_dir_imgs) { _snwprintf(row, MAX_PATH + 39, L"▶ 이 폴더 그림 보기 (%d장)", g_dir_imgs); row[MAX_PATH + 39] = 0; list_addw(row); }
+	for (i = 0; i < g_ndents; i++) {
+		DirEnt *d = &g_dents[i];
+		if (d->kind == DE_DIR) _snwprintf(row, MAX_PATH + 39, L"[폴더] %s", d->name);
+		else if (d->kind == DE_ARC) {
+			if (d->size >= 1024 * 1024) _snwprintf(row, MAX_PATH + 39, L"%s  (%d.%dMB)", d->name, (int)(d->size / 1048576), (int)(d->size % 1048576 * 10 / 1048576));
+			else _snwprintf(row, MAX_PATH + 39, L"%s  (%dKB)", d->name, (int)(d->size / 1024));
+		} else _snwprintf(row, MAX_PATH + 39, L"%s", d->name);
+		row[MAX_PATH + 39] = 0;
+		list_addw(row);
+	}
+	if (!g_ndents) list_addw(L"(만화 파일이나 폴더가 없음)");
+}
+
+static void files_go_up(void)
+{
+	WCHAR from[MAX_PATH], *b;
+	int i, sel = 0;
+	if (files_root()) return;
+	wcscpy(from, g_dir);
+	path_parent(g_dir);
+	b = wcsrchr(from, L'\\');
+	files_load();
+	SendMessageW(g_list, LB_RESETCONTENT, 0, 0);
+	files_fill();
+	if (b) for (i = 0; i < g_ndents; i++) if (g_dents[i].kind == DE_DIR && !_wcsicmp(g_dents[i].name, b + 1)) { sel = files_first() + i; break; }
+	SendMessageW(g_list, LB_SETCURSEL, sel, 0);
+	status_invalidate();
+}
+
+static void files_open_row(int s)
+{
+	WCHAR full[MAX_PATH];
+	char *u;
+	int i;
+	if (s == files_row_up()) { files_go_up(); return; }
+	if (s == files_row_view()) {
+		u = local_url(g_dir);
+		if (u) { navigate(u, 1, -1); free(u); }
+		return;
+	}
+	i = s - files_first();
+	if (i < 0 || i >= g_ndents) return;
+	path_join(full, g_dir, g_dents[i].name);
+	if (g_dents[i].kind == DE_DIR) {
+		wcscpy(g_dir, full);
+		files_load();
+		SendMessageW(g_list, LB_RESETCONTENT, 0, 0);
+		files_fill();
+		SendMessageW(g_list, LB_SETCURSEL, 0, 0);
+		status_invalidate();
+		return;
+	}
+	if (g_dents[i].kind == DE_IMG) {
+		/* open the whole folder, starting at this picture */
+		wcsncpy(g_open_file, g_dents[i].name, MAX_PATH - 1);
+		u = local_url(g_dir);
+	} else u = local_url(full);
+	if (u) { navigate(u, 1, -1); free(u); }
+}
+
 static void list_fill(void)
 {
 	int i;
@@ -1325,6 +1588,8 @@ static void list_fill(void)
 		for (i = 0; i < g_nbm; i++) list_add(g_bm[i].title, g_bm[i].url, NULL);
 	} else if (g_list_kind == L_LINKS) {
 		for (i = 0; i < g_nlinks; i++) list_add(g_links[i].text, g_links[i].href, NULL);
+	} else if (g_list_kind == L_FILES) {
+		files_fill();
 	}
 	SendMessageW(g_list, LB_SETCURSEL, 0, 0);
 }
@@ -1337,6 +1602,7 @@ static void list_open_sel(void)
 	if (!g_list) return;
 	s = (int)SendMessageW(g_list, LB_GETCURSEL, 0, 0);
 	if (s < 0) return;
+	if (g_list_kind == L_FILES) { files_open_row(s); return; }
 	if (g_list_kind == L_HIST && s < g_nhist) { u = xstrdup(g_hist[s].url); item = g_hist[s].item; }
 	else if (g_list_kind == L_BM && s < g_nbm) u = xstrdup(g_bm[s].url);
 	else if (g_list_kind == L_LINKS && s < g_nlinks) u = xstrdup(g_links[s].href);
@@ -1356,7 +1622,7 @@ static LRESULT CALLBACK list_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 	}
 	case WM_KEYDOWN:
 		if (w == VK_RETURN) { PostMessageW(g_hwnd, WM_COMMAND, MAKEWPARAM(ID_LIST, 0x7777), 0); return 0; }
-		if (w == VK_ESCAPE || w == VK_BACK) { PostMessageW(g_hwnd, WM_COMMAND, M_CLOSELIST, 0); return 0; }
+		if (w == VK_ESCAPE || w == VK_BACK) { PostMessageW(g_hwnd, WM_COMMAND, M_LISTBACK, 0); return 0; }
 		break;
 	}
 	return CallWindowProcW(g_list_proc, h, m, w, l);
@@ -1371,6 +1637,7 @@ static void list_show(int kind)
 	if (kind == L_LINKS && !g_nlinks) { msgbox("이 페이지에 링크가 없습니다."); return; }
 	if (kind == L_BM && !g_nbm) { msgbox("즐겨찾기가 비어 있습니다.\n메뉴 > 즐겨찾기 추가 로 넣을 수 있습니다."); return; }
 	if (kind == L_HIST && !g_nhist) { msgbox("최근 본 만화가 없습니다."); return; }
+	if (kind == L_FILES) files_load();
 	GetClientRect(g_hwnd, &r);
 	top = g_tb_h;
 	g_list = CreateWindowExW(0, L"LISTBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_BORDER | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
@@ -1428,10 +1695,14 @@ static void go_typed(void)
 	GetWindowTextW(g_addr, w, n + 1);
 	a = w_to_utf8(w, -1);
 	free(w);
-	u = url_fixup(a);
+	if (a && (a[0] == '\\' || is_local_url(a))) {
+		/* typed a path on the phone */
+		u = (char *)malloc(strlen(a) + 6);
+		if (u) { strcpy(u, a[0] == '\\' ? "file:" : ""); strcat(u, a); }
+	} else u = url_fixup(a);
 	free(a);
 	sip_show(0);
-	if (u && (!strncmp(u, "http://", 7) || !strncmp(u, "https://", 8))) navigate(u, 1, -1);
+	if (u && (!strncmp(u, "http://", 7) || !strncmp(u, "https://", 8) || is_local_url(u))) navigate(u, 1, -1);
 	free(u);
 	SetFocus(g_view);
 }
@@ -1496,6 +1767,13 @@ static void show_info(void)
 		if (g_items[i].state == IS_FAIL) fail++;
 	}
 	LeaveCriticalSection(&g_cs);
+	if (g_book) {
+		_snprintf(s, sizeof s, "%s\n\n%s\n\n%s · 그림 %d장 (실패 %d)\n다음 권: %s\n이전 권: %s\n\nM480 만화 뷰어 " VERSION,
+		          g_title ? g_title : "", g_url ? g_url + 5 : "", book_is_folder(g_book) ? "그림 폴더" : "압축 파일", g_nitems, fail,
+		          g_next ? "있음" : "없음", g_prev ? "있음" : "없음");
+		msgbox(s);
+		return;
+	}
 	_snprintf(s, sizeof s, "%s\n\n%s\n\n이미지 %d개 (받음 %d, 실패 %d, 작은 이미지 %d)\n다음 화: %s\n이전 화: %s%s\n\nM480 만화 뷰어 " VERSION,
 	          g_title ? g_title : "(제목 없음)", g_url ? g_url : "-", g_nitems, ready, fail, nsmall,
 	          g_next ? "있음" : "없음", g_prev ? "있음" : "없음", g_nav_guess ? "\n(주소의 숫자로 추정)" : "");
@@ -1512,6 +1790,7 @@ static void show_menu(void)
 	UINT zf = g_mode == 0 ? 0 : MF_GRAYED;
 	if (g_list) {
 		if (g_list_kind == L_HIST || g_list_kind == L_BM) AppendMenuW(m, MF_STRING, M_DELITEM, L"선택한 항목 삭제");
+		if (g_list_kind == L_FILES && !files_root()) AppendMenuW(m, MF_STRING, M_LISTBACK, L"위 폴더로");
 		AppendMenuW(m, MF_STRING, M_CLOSELIST, L"목록 닫기");
 		AppendMenuW(m, MF_SEPARATOR, 0, NULL);
 	}
@@ -1523,6 +1802,7 @@ static void show_menu(void)
 	AppendMenuW(vm, MF_STRING | zf | (g_zoom == 150 ? MF_CHECKED : 0), M_Z150, L"확대 150%");
 	AppendMenuW(vm, MF_STRING | zf | (g_zoom == 200 ? MF_CHECKED : 0), M_Z200, L"확대 200%");
 	AppendMenuW(vm, MF_SEPARATOR, 0, NULL);
+	AppendMenuW(vm, MF_STRING | (g_rtl ? MF_CHECKED : 0), M_RTL, L"오른쪽→왼쪽 넘기기 (일본 만화)");
 	AppendMenuW(vm, MF_STRING | (g_show_small ? MF_CHECKED : 0), M_SMALL, L"작은 이미지도 표시");
 	/* bookmarks */
 	AppendMenuW(bm, MF_STRING, M_BMLIST, L"즐겨찾기 목록");
@@ -1534,13 +1814,15 @@ static void show_menu(void)
 	AppendMenuW(um, MF_STRING | (g_ua == 0 ? MF_CHECKED : 0), M_UA0, L"모바일 (안드로이드)");
 	AppendMenuW(um, MF_STRING | (g_ua == 1 ? MF_CHECKED : 0), M_UA1, L"PC");
 	AppendMenuW(um, MF_STRING | (g_ua == 2 ? MF_CHECKED : 0), M_UA2, L"아이폰");
-	AppendMenuW(em, MF_STRING | (g_nitems ? 0 : MF_GRAYED), M_SAVE, L"지금 이미지 저장");
+	AppendMenuW(em, MF_STRING | (g_nitems && !(g_book && book_is_folder(g_book)) ? 0 : MF_GRAYED), M_SAVE, L"지금 이미지 저장");
 	AppendMenuW(em, MF_POPUP, (UINT_PTR)um, L"사이트에 보일 기기");
 	AppendMenuW(em, MF_STRING, M_COOKIES, L"쿠키 삭제");
-	AppendMenuW(em, MF_STRING, M_INFO, L"페이지 정보");
+	AppendMenuW(em, MF_STRING, M_INFO, g_book ? L"만화책 정보" : L"페이지 정보");
 
-	AppendMenuW(m, MF_STRING | (g_next ? 0 : MF_GRAYED), M_NEXT, g_nav_guess ? L"다음 화 ▶ (주소 추정)" : L"다음 화 ▶");
-	AppendMenuW(m, MF_STRING | (g_prev ? 0 : MF_GRAYED), M_PREV, g_nav_guess ? L"◀ 이전 화 (주소 추정)" : L"◀ 이전 화");
+	AppendMenuW(m, MF_STRING, M_FILES, L"SD카드 만화 열기");
+	AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+	AppendMenuW(m, MF_STRING | (g_next ? 0 : MF_GRAYED), M_NEXT, g_book ? L"다음 권 ▶" : g_nav_guess ? L"다음 화 ▶ (주소 추정)" : L"다음 화 ▶");
+	AppendMenuW(m, MF_STRING | (g_prev ? 0 : MF_GRAYED), M_PREV, g_book ? L"◀ 이전 권" : g_nav_guess ? L"◀ 이전 화 (주소 추정)" : L"◀ 이전 화");
 	AppendMenuW(m, MF_STRING | (g_nback ? 0 : MF_GRAYED), M_BACK, L"뒤로");
 	AppendMenuW(m, MF_STRING, M_RELOAD, L"새로고침");
 	AppendMenuW(m, MF_STRING, M_ADDR, L"주소 입력");
@@ -1594,6 +1876,9 @@ static void do_command(int id)
 	case M_INFO: show_info(); break;
 	case M_DELITEM: list_delete_sel(); break;
 	case M_CLOSELIST: list_close(); break;
+	case M_LISTBACK: if (g_list_kind == L_FILES && !files_root()) files_go_up(); else list_close(); break;
+	case M_FILES: save_position(); list_show(L_FILES); break;
+	case M_RTL: g_rtl = !g_rtl; break;
 	case M_EXIT: DestroyWindow(g_hwnd); break;
 	}
 }
@@ -1627,8 +1912,8 @@ static void on_tap(int x, int y)
 	i = hit_item(x, y);
 	if (i >= 0 && g_items[i].state == IS_FAIL) { retry_item(i); return; }
 	if (g_mode == 1) {
-		if (x < vw * 35 / 100) page_step(-1);
-		else if (x > vw * 65 / 100) page_step(1);
+		if (x < vw * 35 / 100) page_step(g_rtl ? 1 : -1);
+		else if (x > vw * 65 / 100) page_step(g_rtl ? -1 : 1);
 		else set_full(!g_full);
 	} else {
 		if (y < vh * 30 / 100) page_step(-1);
@@ -1688,7 +1973,7 @@ static LRESULT CALLBACK view_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 			if (!g_dragging) on_tap(x, y);
 			else if (g_mode == 1) {
 				int dx = x - g_down_x, dy = y - g_down_y;
-				if (abs(dx) > SC(30) && abs(dx) > abs(dy)) page_step(dx < 0 ? 1 : -1);
+				if (abs(dx) > SC(30) && abs(dx) > abs(dy)) page_step((dx < 0) != (g_rtl != 0) ? 1 : -1);
 				else if (abs(dy) > SC(30)) page_step(dy < 0 ? 1 : -1);
 			} else if (GetTickCount() - g_last_t < 120 && abs(g_vel) > 16 * 4) {
 				SetTimer(h, TM_KINETIC, 25, NULL);
@@ -1708,8 +1993,10 @@ static LRESULT CALLBACK view_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 		switch (w) {
 		case VK_UP: if (g_mode == 0) set_scroll(g_scroll - line); else page_step(-1); return 0;
 		case VK_DOWN: if (g_mode == 0) set_scroll(g_scroll + line); else page_step(1); return 0;
-		case VK_LEFT: case VK_PRIOR: page_step(-1); return 0;
-		case VK_RIGHT: case VK_NEXT: case VK_SPACE: case VK_RETURN: page_step(1); return 0;
+		case VK_LEFT: page_step(g_mode == 1 && g_rtl ? 1 : -1); return 0;
+		case VK_RIGHT: page_step(g_mode == 1 && g_rtl ? -1 : 1); return 0;
+		case VK_PRIOR: page_step(-1); return 0;
+		case VK_NEXT: case VK_SPACE: case VK_RETURN: page_step(1); return 0;
 		case VK_HOME: do_command(M_TOP); return 0;
 		case VK_END: do_command(M_BOTTOM); return 0;
 		case VK_ESCAPE: case VK_BACK: go_back(); return 0;
@@ -1784,14 +2071,15 @@ static void paint_status(HDC hdc, RECT *cr)
 	}
 	LeaveCriticalSection(&g_cs);
 	if (g_list) {
-		_snprintf(s, sizeof s, "%s", g_list_kind == L_HIST ? "최근 본 만화 (누르면 이어 보기)" : g_list_kind == L_BM ? "즐겨찾기" : "페이지 링크");
+		if (g_list_kind == L_FILES) { char *d = w_to_utf8(g_dir, -1); _snprintf(s, sizeof s, "%s", d ? d : ""); free(d); }
+		else _snprintf(s, sizeof s, "%s", g_list_kind == L_HIST ? "최근 본 만화 (누르면 이어 보기)" : g_list_kind == L_BM ? "즐겨찾기" : "페이지 링크");
 	} else if (g_loading) {
 		_snprintf(s, sizeof s, "불러오는 중...");
 	} else if (g_nitems) {
 		int f = focus_item(), pos = 0;
 		for (i = 0; g_pages && i < g_npages; i++) if (g_pages[i] <= f) pos = i + 1;
 		_snprintf(s, sizeof s, "%d/%d %s", pos, g_npages, g_title ? g_title : "");
-		if (ready < g_nitems) _snprintf(right, sizeof right, "받는 중 %d/%d", ready, g_nitems);
+		if (ready < g_nitems && !g_book) _snprintf(right, sizeof right, "받는 중 %d/%d", ready, g_nitems);
 	} else _snprintf(s, sizeof s, "%s", g_title ? g_title : "");
 	if (right[0]) {
 		RECT rr = r;
@@ -1900,7 +2188,13 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 		break;
 	case WM_ACTIVATE:
 		if (LOWORD(w) != WA_INACTIVE) { fit_window(); softkey_grab(1); }
-		else softkey_grab(0);
+		else {
+			softkey_grab(0);
+			/* going to the background: remember the reading position now */
+			save_position();
+			marks_save(L"history.txt", g_hist, g_nhist);
+			settings_save();
+		}
 		break;
 	case WM_HOTKEY:
 		if (w == HK_SOFT2) { if (LOWORD(l) & MOD_KEYUP) show_menu(); return 0; }
@@ -2008,7 +2302,8 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, LPWSTR cmd, int show)
 			char *a = w_to_utf8(cmd, -1), *s = a;
 			while (*s == ' ' || *s == '"') s++;
 			{ int n = (int)strlen(s); while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '"')) s[--n] = 0; }
-			if (*s) u = url_fixup(s);
+			if (*s == '\\') { u = (char *)malloc(strlen(s) + 6); if (u) { strcpy(u, "file:"); strcat(u, s); } }
+			else if (*s) u = url_fixup(s);
 			free(a);
 		}
 		if (u) navigate(u, 0, -1);
