@@ -137,10 +137,10 @@ AbyssLabyrinth/Abyss_WM61.exe	153088	게임 실행 파일
 M480Music/M480Music.cab	96728	설치 파일 - 누르면 설치
 M480Music/M480Music.exe	161792	설치 없이 쓰는 실행 파일
 M480Music/README.txt	6121	사용 설명서
-@M480Tube	M480Tube 유튜브 뷰어 4.0	2026-12-02 일반·쇼츠 나눠 보기
-M480Tube/M480Tube.cab	1318428	설치 파일 - 누르면 설치
-M480Tube/M480Tube.exe	2769920	설치 없이 쓰는 실행 파일
-M480Tube/README.txt	9335	사용 설명서
+@M480Tube	M480Tube 유튜브 뷰어 4.1	2026-12-03 PIP 작은 화면
+M480Tube/M480Tube.cab	1324550	설치 파일 - 누르면 설치
+M480Tube/M480Tube.exe	2774016	설치 없이 쓰는 실행 파일
+M480Tube/README.txt	10196	사용 설명서
 @M480Nico	M480Nico 니코니코 동화 뷰어 0.1 테스트판	2026-11-28 검색·랭킹·재생
 M480Nico/M480Nico.cab	1302126	설치 파일 - 누르면 설치
 M480Nico/M480Nico.exe	2742272	설치 없이 쓰는 실행 파일
