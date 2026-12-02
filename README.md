@@ -23,6 +23,7 @@ M480Web 브라우저의 **내 파일함**(홈 화면 또는 메뉴 ≡)에서 �
 | `M480Files/` | 파일 탐색기 (아이폰 '파일' 앱 모양, 위치 고르기로 쉬운 이동·복사, ZIP·7Z·RAR(RAR5)·TAR·GZ 풀기, ZIP 만들기, 휴지통, 소프트키·스크롤 버튼) |
 | `M480Share/` | PC 주고받기 (와이파이로 PC↔M480 파일 전송, M480Cap 캡처 자동 보내기) — PC 쪽 `M480Share_PC.exe` 포함 |
 | `M480BTCheck/` | 블루투스 마우스·키보드 진단 (스택 종류·내장 HID 드라이버·직접 연결 시험, 마우스 시험 화면) — M480Mouse 준비용 |
+| `M480Radio/` | 인터넷 라디오 (KBS·MBC·SBS·EBS·CBS·YTN·국악·tbn 실시간, HLS/AAC 직접 디코딩, 22kHz·리미터 안 깨지는 출력, 즐겨찾기, 꺼짐 예약, 채널 목록 자동 업데이트) |
 | `M480Poker/` | 블라인드 포커 (2~4명 카드 게임, 엎은 카드 공개·교환, 22장 조커 덱·특수 족보, 줄/테이블(4방향) 화면, CPU 상대) |
 | `downloads/AbyssPaladin/` | ABYSS PALADIN GBA 게임 (act1~5.gba, M480Emu로 실행) — 소스는 `skiqac2-spec/abyss-paladin-gba` 저장소 |
 | `downloads/` | 휴대폰용 완성 파일 + 파일 목록(files.txt) |
@@ -46,4 +47,5 @@ M480Web 브라우저의 **내 파일함**(홈 화면 또는 메뉴 ≡)에서 �
 - M480Files: `cd M480Files && make` (cegcc 필요) — Actions 탭에서 exe·cab 자동 빌드, PC 미리보기 `test/preview/build.sh`
 - M480Share: `cd M480Share && make` (cegcc + mingw-w64 필요, PC 프로그램도 같이) — Actions 탭에서 exe·cab 자동 빌드, 통신 시험 `make test`
 - M480Poker(블라인드 포커): `cd M480Poker && make` (cegcc 필요) — Actions 탭에서 exe·cab 자동 빌드, 화면 미리보기 `make shots`
+- M480Radio: `cd M480Radio && make cab` (cegcc + `../M480Tube/build_ffmpeg.sh ce` 필요) — Actions 탭에서 exe·cab 자동 빌드, 실제 방송 수신 시험 `make hosttest && ./hosttest`, 화면 미리보기 `make shots`
 - M480Comic: `cd M480Comic && make ce` (cegcc 필요, `../M480Web` 소스 사용), PC 테스트판 `make win`

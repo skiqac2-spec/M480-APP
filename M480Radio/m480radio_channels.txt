@@ -1,0 +1,25 @@
+#ver 1
+# M480 라디오 채널 목록 (UTF-8)
+# 앱이 켜질 때 GitHub 에 있는 이 파일의 판 번호(#ver)가 더 높으면 자동으로 새로 받습니다.
+# 직접 고쳐도 됩니다: 한 줄에 채널 하나, 칸은 | 로 나눔
+#   그룹|이름|부제|종류|값
+#   종류: kbs(채널 코드) / mbc(채널 이름) / sbs(경로) / m3u8(HLS 주소) / adts(AAC 스트림 주소)
+#   TV 채널은 종류 앞에 tv: 를 붙임 (다음 판에서 사용)
+KBS|1라디오|뉴스·시사|kbs|21
+KBS|2라디오 해피FM|가요·생활정보|kbs|22
+KBS|3라디오 사랑의소리|장애인·소외계층|kbs|23
+KBS|클래식FM|클래식 음악|kbs|24
+KBS|쿨FM|가요·팝·예능|kbs|25
+KBS|한민족방송|남북·해외동포|kbs|26
+MBC|표준FM|시사·가요|mbc|sfm
+MBC|FM4U|음악|mbc|mfm
+MBC|올댓뮤직|음악 (인터넷 전용)|mbc|chm
+SBS|러브FM|시사·생활|sbs|lovepc/lovefm
+SBS|파워FM|가요·팝·예능|sbs|powerpc/powerfm
+EBS|EBS FM|교육·외국어|m3u8|https://ebsonairiosaod.ebs.co.kr/fmradiobandiaod/bandiappaac/playlist.m3u8
+CBS|표준FM|시사·교양|m3u8|https://m-aac.cbs.co.kr/mweb_cbs981/_definst_/cbs981.stream/playlist.m3u8
+CBS|음악FM|음악|m3u8|https://m-aac.cbs.co.kr/mweb_cbs939/_definst_/cbs939.stream/playlist.m3u8
+YTN|YTN 라디오|뉴스|m3u8|https://radiolive.ytn.co.kr/radio/_definst_/20211118_fmlive/playlist.m3u8
+국악|국악방송|국악|m3u8|https://mgugaklive.nowcdn.co.kr/gugakradio/gugakradio.stream/playlist.m3u8
+tbn|tbn 대전교통방송|교통정보·음악 (대전)|m3u8|http://radio2.tbn.or.kr:1935/daejeon/myStream/playlist.m3u8
+tbn|tbn 경인교통방송|교통정보·음악 (경인)|m3u8|http://radio2.tbn.or.kr:1935/gyeongin/myStream/playlist.m3u8
