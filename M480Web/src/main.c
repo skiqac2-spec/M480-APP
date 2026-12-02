@@ -29,6 +29,8 @@ int img_decode(const unsigned char *data, int len, int maxw, Img *im);
 #define TM_REFRESH  3
 #define TM_HOLD     4
 #define TM_SBREP    9
+#define TM_TOAST    10
+#define TM_PROG     11
 
 #ifdef _WIN32_WCE
 #define THREAD_STACK 0x40000
@@ -38,6 +40,7 @@ int img_decode(const unsigned char *data, int len, int maxw, Img *im);
 #define THREAD_FLAGS 0
 #endif
 
+enum { M_FWD = 990, M_FBSET, M_NAMULITE, M_SUB_FONT, M_SUB_UA, M_SUB_SET, M_SUB_BACK };
 enum { M_HOME = 1000, M_RELOAD, M_ADDBM, M_BOOKMARKS, M_HISTORY, M_SIMPLE, M_IMAGES, M_INFO, M_COOKIES, M_EXIT,
        M_FONT0, M_FONT1, M_FONT2, M_FONT3, M_UA0, M_UA1, M_UA2, M_UA3, M_TOP, M_BOTTOM,
        M_LOPEN, M_LCOPY, M_LSIMPLE, M_LSAVEIMG, M_ADDSC, M_EDITSC, M_FILES, M_TRANSLATE, M_AUTOTR, M_DARK };
@@ -55,6 +58,11 @@ static HINSTANCE g_inst;
 static HWND g_hwnd, g_addr, g_view, g_field, g_picker;
 static WNDPROC g_addr_proc, g_field_proc;
 static int g_tb_h, g_status_h;
+static char g_toast[200];        /* short message shown at the bottom of the page */
+static char g_addr_url[2048];    /* URL shown (as host) in the address pill */
+static int g_prog_got, g_prog_total, g_prog_phase;  /* loading progress bar */
+static HWND g_menu;              /* Chrome-style menu panel (child window) */
+static int g_namulite = 1;       /* namu.wiki: read the light /raw/ text first */
 
 static Doc *g_doc;
 static Layout g_lay;
@@ -122,6 +130,8 @@ static void relayout(int keep_anchor);
 static void set_scroll(int y);
 static void field_commit(int destroy);
 static void picker_close(void);
+static void menu_close(void);
+static void show_menu(void);
 static void make_dirs_for(const WCHAR *file);
 
 /* ---------------- settings / files ---------------- */
@@ -139,6 +149,7 @@ static void settings_load(void)
 		else if (!strncmp(line, "ua=", 3)) g_set_ua = atoi(line + 3) & 3;
 		else if (!strncmp(line, "autotr=", 7)) g_autotr = atoi(line + 7) ? 1 : 0;
 		else if (!strncmp(line, "dark=", 5)) g_dark = atoi(line + 5) ? 1 : 0;
+		else if (!strncmp(line, "namulite=", 9)) g_namulite = atoi(line + 9) ? 1 : 0;
 		else if (!strncmp(line, "repo=", 5) || !strncmp(line, "token=", 6)) {
 			char *v = strchr(line, '=') + 1;
 			int n = (int)strlen(v);
@@ -156,7 +167,7 @@ static void settings_save(void)
 	app_path(p, L"settings.ini");
 	f = _wfopen(p, L"wb");
 	if (!f) return;
-	fprintf(f, "font=%d\nimages=%d\nua=%d\nautotr=%d\ndark=%d\nrepo=%s\ntoken=%s\n", g_set_font, g_images_on, g_set_ua, g_autotr, g_dark, g_repo, g_token);
+	fprintf(f, "font=%d\nimages=%d\nua=%d\nautotr=%d\ndark=%d\nnamulite=%d\nrepo=%s\ntoken=%s\n", g_set_font, g_images_on, g_set_ua, g_autotr, g_dark, g_namulite, g_repo, g_token);
 	fclose(f);
 }
 
@@ -290,15 +301,16 @@ static void fit_window(void)
 #endif
 }
 
-/* ---------------- status ---------------- */
+/* ---------------- status (toast) ---------------- */
 static void status_set(const char *s)
 {
-	RECT r;
-	strncpy(g_status, s, sizeof g_status - 1);
-	g_status[sizeof g_status - 1] = 0;
-	GetClientRect(g_hwnd, &r);
-	r.top = r.bottom - g_status_h;
-	InvalidateRect(g_hwnd, &r, FALSE);
+	strncpy(g_toast, s ? s : "", sizeof g_toast - 1);
+	g_toast[sizeof g_toast - 1] = 0;
+	if (g_hwnd) {
+		if (g_toast[0]) SetTimer(g_hwnd, TM_TOAST, 2800, NULL);
+		else KillTimer(g_hwnd, TM_TOAST);
+	}
+	if (g_view) InvalidateRect(g_view, NULL, FALSE);
 }
 static void toolbar_invalidate(void)
 {
@@ -306,22 +318,21 @@ static void toolbar_invalidate(void)
 	GetClientRect(g_hwnd, &r);
 	r.bottom = g_tb_h;
 	InvalidateRect(g_hwnd, &r, FALSE);
+	if (g_loading) SetTimer(g_hwnd, TM_PROG, 90, NULL);
 }
 static void status_title(void)
 {
-	if (g_doc && g_doc->title && g_doc->title[0]) {
-		char *t = w_to_utf8(g_doc->title, -1);
-		status_set(t);
-		free(t);
-	} else if (g_doc) status_set(g_doc->url);
-	else status_set("");
+	/* the page itself is the title (like Chrome): nothing to show */
 }
 
 static void addr_set(const char *url)
 {
 	WCHAR *w = utf8_to_w(url, -1, NULL);
-	SetWindowTextW(g_addr, w);
+	strncpy(g_addr_url, url, sizeof g_addr_url - 1);
+	g_addr_url[sizeof g_addr_url - 1] = 0;
+	if (!IsWindowVisible(g_addr)) SetWindowTextW(g_addr, w);
 	free(w);
+	toolbar_invalidate();
 }
 
 /* ---------------- HTML generation helpers ---------------- */
@@ -671,10 +682,104 @@ static Doc *namu_rescue(Job *j)
 	return d;
 }
 
+static volatile int g_namu_raw = -1;   /* /raw/ pages: -1 unknown, 1 work, 0 don't (this session) */
+
+/* markup of a namu.wiki /raw/ response, or NULL */
+static char *namu_markup(HttpResp *r, int *len)
+{
+	Buf mk;
+	buf_init(&mk);
+	if (r->status == 200 && r->body.p) {
+		if (r->ctype && !strcmp(r->ctype, "text/plain")) buf_add(&mk, r->body.p, r->body.len);
+		else {
+			const char *ta = stristr(r->body.p, "<textarea");
+			if (ta) {
+				const char *st = strchr(ta, '>');
+				const char *en = st ? stristr(st, "</textarea>") : NULL;
+				if (st && en) html_unescape(&mk, st + 1, (int)(en - st - 1));
+			}
+		}
+	}
+	if (!mk.len) { buf_free(&mk); return NULL; }
+	*len = mk.len;
+	return buf_detach(&mk);
+}
+
+/* "Light mode": for a namu.wiki document (/w/X or /Go?q=X) read only the raw text
+   (/raw/X, a few KB instead of a ~1MB JavaScript page) and render it ourselves. */
+static int namu_light(Job *j)
+{
+	char *part = NULL, *wurl;
+	const char *u = j->url;
+	int ok = 0;
+	if (!g_namulite || g_namu_raw == 0 || j->post || j->files || j->qidx >= 0 || strstr(u, "m480full=1")) return 0;
+	if (!strncmp(u, "https://namu.wiki/w/", 20)) part = namu_doc_part(u);
+	else if (!strncmp(u, "https://namu.wiki/Go?q=", 23)) {
+		const char *q = u + 23, *e = q;
+		Buf b;
+		while (*e && *e != '&' && *e != '#') e++;
+		buf_init(&b);
+		for (; q < e; q++) { if (*q == '+') buf_adds(&b, "%20"); else buf_addc(&b, *q); }
+		part = buf_detach(&b);
+	}
+	if (!part || !*part) { free(part); return 0; }
+	{
+		Buf ru, wu;
+		HttpResp r;
+		const char *frag = strchr(u, '#');
+		buf_init(&ru); buf_init(&wu);
+		buf_adds(&ru, "https://namu.wiki/raw/"); buf_adds(&ru, part);
+		buf_adds(&wu, "https://namu.wiki/w/"); buf_adds(&wu, part);
+		if (frag && !strncmp(u, "https://namu.wiki/w/", 20)) buf_adds(&wu, frag);
+		wurl = buf_detach(&wu);
+		if (http_request(ru.p, "GET", NULL, 0, NULL, j->referer, &r, &j->ctl, 4 * 1024 * 1024)) {
+			int ml = 0;
+			char *mk = namu_markup(&r, &ml);
+			if (mk) {
+				char *title = pct_decode(part, (int)strlen(part));
+				char *html = namumark_to_html(mk, ml, title);
+				Buf nb;
+				char *full;
+				buf_init(&nb);
+				namu_toolbar(&nb, wurl);
+				full = (char *)malloc(strlen(wurl) + 16);
+				sprintf(full, "%s%sm480full=1", wurl, strchr(wurl, '?') ? "&" : "?");
+				if (strchr(full, '#')) { char *hs = strchr(wurl, '#'); sprintf(full, "%.*s?m480full=1%s", (int)(hs - wurl), wurl, hs); }
+				buf_adds(&nb, "<p align=right><small><a href=\"");
+				h_esc(&nb, full);
+				buf_adds(&nb, "\">원래 화면으로 보기</a></small></p>");
+				free(full);
+				buf_adds(&nb, html);
+				j->doc = html_parse_ex(nb.p, nb.len, wurl, "utf-8", 0, HP_NAMU | HP_NOIMG);
+				buf_free(&nb);
+				free(html); free(title); free(mk);
+				g_namu_raw = 1;
+				/* keep TLS info etc. from the raw response, but show the /w/ address */
+				http_resp_free(&j->resp);
+				j->resp = r;
+				free(j->resp.url);
+				j->resp.url = xstrdup(wurl);
+				j->ok = 1;
+				ok = 1;
+			} else {
+				/* 404 = no such document (Go -> search page); anything else: raw pages don't work here */
+				if (r.status != 404 && g_namu_raw == -1) g_namu_raw = 0;
+				http_resp_free(&r);
+			}
+		}
+		buf_free(&ru);
+		free(wurl);
+	}
+	free(part);
+	return ok;
+}
+
 static DWORD WINAPI load_thread(LPVOID p)
 {
 	Job *j = (Job *)p;
-	int ok = http_request(j->url, j->post ? "POST" : "GET", j->post, j->postlen, j->ctype, j->referer, &j->resp, &j->ctl, 8 * 1024 * 1024);
+	int ok;
+	if (namu_light(j)) { PostMessageW(g_hwnd, WM_APP_LOADED, 0, (LPARAM)j); return 0; }
+	ok = http_request(j->url, j->post ? "POST" : "GET", j->post, j->postlen, j->ctype, j->referer, &j->resp, &j->ctl, 8 * 1024 * 1024);
 	j->ok = ok;
 	if (j->resp.sink) {
 		fclose((FILE *)j->resp.sink);
@@ -1588,7 +1693,8 @@ network:
 	g_job = j;
 	g_loading = 1;
 	if (!j->files) addr_set(url);
-	status_set("\xEC\x97\xB0\xEA\xB2\xB0 \xEC\xA4\x91...");
+	g_prog_got = g_prog_total = 0;
+	g_prog_phase = 0;
 	toolbar_invalidate();
 	th = CreateThread(NULL, THREAD_STACK, load_thread, j, THREAD_FLAGS, NULL);
 	if (th) CloseHandle(th);
@@ -2119,6 +2225,23 @@ static LRESULT CALLBACK view_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 			sb_draw(mdc, &up, 1, g_sbdrag == 1, g_scroll > 0);
 			sb_draw(mdc, &dn, 0, g_sbdrag == 2, g_scroll < g_lay.height - r.bottom);
 		}
+		if (g_toast[0]) {
+			/* message bubble at the bottom (like Chrome's snackbar) */
+			WCHAR *tw = utf8_to_w(g_toast, -1, NULL);
+			RECT tr;
+			int maxw = r.right - SB_BS - 3 * SB_GAP, th;
+			SelectObject(mdc, font_for(0));
+			tr.left = 0; tr.top = 0; tr.right = maxw - SC(16); tr.bottom = 0;
+			DrawTextW(mdc, tw, -1, &tr, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+			th = tr.bottom + SC(12);
+			{ int tw2 = tr.right; tr.left = SB_GAP + SC(8); tr.right = tr.left + tw2; }
+			tr.bottom = r.bottom - SB_GAP - SC(6); tr.top = tr.bottom - (th - SC(12));
+			blend_rect(mdc, SB_GAP, r.bottom - SB_GAP - th, SB_GAP + (tr.right - tr.left) + SC(16), r.bottom - SB_GAP, 0x18E3, 225);
+			SetBkMode(mdc, TRANSPARENT);
+			SetTextColor(mdc, RGB(240, 240, 240));
+			DrawTextW(mdc, tw, -1, &tr, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+			free(tw);
+		}
 		BitBlt(hdc, 0, 0, r.right, r.bottom, mdc, 0, 0, SRCCOPY);
 		SelectObject(mdc, old);
 		DeleteDC(mdc);
@@ -2168,6 +2291,7 @@ static LRESULT CALLBACK view_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 	case WM_LBUTTONDOWN: {
 		int x = (short)LOWORD(l), y = (short)HIWORD(l);
 		if (g_picker) { picker_close(); return 0; }
+		if (g_menu) { menu_close(); return 0; }
 		SetCapture(h);
 		if (GetFocus() != h && !g_picker) SetFocus(h);
 		/* a touch that stops a moving page only stops it */
@@ -2308,21 +2432,17 @@ static LRESULT CALLBACK view_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 	return DefWindowProcW(h, m, w, l);
 }
 
-/* ---------------- toolbar ---------------- */
-enum { TB_BACK, TB_FWD, TB_RELOAD, TB_MENU };
+/* ---------------- toolbar (Chrome style) ---------------- */
+/* [ ← ] [ (lock) host ............ ⟳ ] [ ⋮ ] */
 static int tb_btn_w(void) { return g_tb_h; }
 
-static void tb_rect(int which, RECT *r, int cw)
+static void tb_pill(RECT *r, int cw)
 {
-	int bw = tb_btn_w();
-	r->top = 0; r->bottom = g_tb_h;
-	switch (which) {
-	case TB_BACK: r->left = 0; break;
-	case TB_FWD: r->left = bw; break;
-	case TB_RELOAD: r->left = bw * 2; break;
-	default: r->left = cw - bw; break;
-	}
-	r->right = r->left + bw;
+	int bw = tb_btn_w(), pad = SC(5);
+	r->left = bw;
+	r->right = cw - bw;
+	r->top = pad;
+	r->bottom = g_tb_h - pad;
 }
 
 static void draw_poly(HDC hdc, POINT *p, int n, COLORREF c)
@@ -2335,101 +2455,234 @@ static void draw_poly(HDC hdc, POINT *p, int n, COLORREF c)
 	DeleteObject(br); DeleteObject(pen);
 }
 
-static void draw_toolbar(HDC hdc, int cw)
+static void fillc(HDC hdc, int l, int t, int r_, int b, COLORREF c)
 {
 	RECT r;
-	int i, bw = tb_btn_w();
-	COLORREF on = DK(RGB(40, 60, 90), RGB(190, 200, 220)), off = DK(RGB(170, 175, 185), RGB(85, 90, 100));
-	HBRUSH bg = CreateSolidBrush(DK(RGB(222, 228, 238), RGB(38, 41, 49)));
-	r.left = 0; r.top = 0; r.right = cw; r.bottom = g_tb_h;
-	FillRect(hdc, &r, bg);
-	DeleteObject(bg);
-	for (i = 0; i < 4; i++) {
-		int cx, cy, s;
-		POINT p[8];
-		tb_rect(i, &r, cw);
-		cx = (r.left + r.right) / 2; cy = (r.top + r.bottom) / 2; s = bw / 4;
-		if (i == TB_BACK) {
-			p[0].x = cx - s; p[0].y = cy; p[1].x = cx + s * 2 / 3; p[1].y = cy - s; p[2].x = cx + s * 2 / 3; p[2].y = cy + s;
-			draw_poly(hdc, p, 3, g_hpos > 0 ? on : off);
-		} else if (i == TB_FWD) {
-			p[0].x = cx + s; p[0].y = cy; p[1].x = cx - s * 2 / 3; p[1].y = cy - s; p[2].x = cx - s * 2 / 3; p[2].y = cy + s;
-			draw_poly(hdc, p, 3, g_hpos < g_nhist - 1 ? on : off);
-		} else if (i == TB_RELOAD) {
-			if (g_loading) {
-				/* X */
-				int t = s / 3 + 1;
-				p[0].x = cx - s; p[0].y = cy - s + t; p[1].x = cx - s + t; p[1].y = cy - s; p[2].x = cx + s; p[2].y = cy + s - t; p[3].x = cx + s - t; p[3].y = cy + s;
-				draw_poly(hdc, p, 4, RGB(190, 40, 40));
-				p[0].x = cx + s; p[0].y = cy - s + t; p[1].x = cx + s - t; p[1].y = cy - s; p[2].x = cx - s; p[2].y = cy + s - t; p[3].x = cx - s + t; p[3].y = cy + s;
-				draw_poly(hdc, p, 4, RGB(190, 40, 40));
-			} else {
-				/* circular arrow: ring made of a polygon */
-				static const int cs[13][2] = { {0,-100},{50,-87},{87,-50},{100,0},{87,50},{50,87},{0,100},{-50,87},{-87,50},{-100,0},{-87,-50},{-50,-87},{-20,-98} };
-				POINT ring[26];
-				int k, ro = s, ri = s * 6 / 10;
-				for (k = 0; k < 12; k++) { ring[k].x = cx + cs[k + 1][0] * ro / 100; ring[k].y = cy + cs[k + 1][1] * ro / 100; }
-				for (k = 0; k < 12; k++) { ring[12 + k].x = cx + cs[12 - k][0] * ri / 100; ring[12 + k].y = cy + cs[12 - k][1] * ri / 100; }
-				draw_poly(hdc, ring, 24, on);
-				p[0].x = cx - s / 4; p[0].y = cy - s - s / 2; p[1].x = cx + s / 2; p[1].y = cy - (ro + ri) / 2; p[2].x = cx - s / 4; p[2].y = cy - s / 3;
-				draw_poly(hdc, p, 3, on);
-			}
-		} else {
-			int k, t = s / 3 + 1;
-			for (k = -1; k <= 1; k++) {
-				RECT rr;
-				HBRUSH b2 = CreateSolidBrush(on);
-				rr.left = cx - s; rr.right = cx + s; rr.top = cy + k * s * 2 / 3 - t / 2; rr.bottom = rr.top + t;
-				FillRect(hdc, &rr, b2);
-				DeleteObject(b2);
-			}
+	HBRUSH br = CreateSolidBrush(c);
+	r.left = l; r.top = t; r.right = r_; r.bottom = b;
+	FillRect(hdc, &r, br);
+	DeleteObject(br);
+}
+
+static void round_rect(HDC hdc, int l, int t, int r, int b, int rad, COLORREF fill, COLORREF line)
+{
+	HBRUSH br = CreateSolidBrush(fill);
+	HPEN pen = CreatePen(PS_SOLID, 1, line);
+	HGDIOBJ ob = SelectObject(hdc, br), op = SelectObject(hdc, pen);
+	RoundRect(hdc, l, t, r, b, rad, rad);
+	SelectObject(hdc, ob); SelectObject(hdc, op);
+	DeleteObject(br); DeleteObject(pen);
+}
+
+/* thick line from (x0,y0) to (x1,y1) as a polygon */
+static void thick_line(HDC hdc, int x0, int y0, int x1, int y1, int t, COLORREF c)
+{
+	POINT p[4];
+	int dx = x1 - x0, dy = y1 - y0, len, nx, ny;
+	len = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+	if (!len) len = 1;
+	nx = -dy * t / (2 * len); ny = dx * t / (2 * len);
+	if (!nx && !ny) ny = 1;
+	p[0].x = x0 + nx; p[0].y = y0 + ny; p[1].x = x1 + nx; p[1].y = y1 + ny;
+	p[2].x = x1 - nx; p[2].y = y1 - ny; p[3].x = x0 - nx; p[3].y = y0 - ny;
+	draw_poly(hdc, p, 4, c);
+}
+
+static void icon_arrow(HDC hdc, int cx, int cy, int s, int dir, COLORREF c)   /* dir -1 left, 1 right */
+{
+	int t = s / 4 + 2, tip = cx + s * dir;
+	thick_line(hdc, cx - s * dir, cy, tip, cy, t, c);
+	thick_line(hdc, tip, cy, tip - s * dir * 3 / 4, cy - s * 3 / 4, t, c);
+	thick_line(hdc, tip, cy, tip - s * dir * 3 / 4, cy + s * 3 / 4, t, c);
+}
+
+static void icon_reload(HDC hdc, int cx, int cy, int s, COLORREF c)
+{
+	static const int cs[13][2] = { {0,-100},{50,-87},{87,-50},{100,0},{87,50},{50,87},{0,100},{-50,87},{-87,50},{-100,0},{-87,-50},{-50,-87},{-20,-98} };
+	POINT ring[26], p[3];
+	int k, ro = s, ri = s * 6 / 10;
+	for (k = 0; k < 12; k++) { ring[k].x = cx + cs[k + 1][0] * ro / 100; ring[k].y = cy + cs[k + 1][1] * ro / 100; }
+	for (k = 0; k < 12; k++) { ring[12 + k].x = cx + cs[12 - k][0] * ri / 100; ring[12 + k].y = cy + cs[12 - k][1] * ri / 100; }
+	draw_poly(hdc, ring, 24, c);
+	p[0].x = cx - s / 4; p[0].y = cy - s - s / 2; p[1].x = cx + s / 2; p[1].y = cy - (ro + ri) / 2; p[2].x = cx - s / 4; p[2].y = cy - s / 3;
+	draw_poly(hdc, p, 3, c);
+}
+
+static void icon_x(HDC hdc, int cx, int cy, int s, COLORREF c)
+{
+	int t = s / 3 + 1;
+	thick_line(hdc, cx - s, cy - s, cx + s, cy + s, t, c);
+	thick_line(hdc, cx + s, cy - s, cx - s, cy + s, t, c);
+}
+
+static void icon_dots(HDC hdc, int cx, int cy, int s, COLORREF c)
+{
+	int k, d = s / 3 + 2;
+	for (k = -1; k <= 1; k++) fillc(hdc, cx - d / 2, cy + k * s * 3 / 4 - d / 2, cx - d / 2 + d, cy + k * s * 3 / 4 - d / 2 + d, c);
+}
+
+static void icon_lock(HDC hdc, int cx, int cy, int s, COLORREF c, COLORREF bg)
+{
+	int w = s, h = s * 3 / 4;
+	fillc(hdc, cx - w / 2, cy - h / 4, cx + w / 2, cy - h / 4 + h, c);
+	round_rect(hdc, cx - w / 3, cy - h, cx + w / 3 + 1, cy, w / 2, bg, c);
+	fillc(hdc, cx - w / 3, cy - h / 2, cx + w / 3 + 1, cy - h / 4, bg);
+	fillc(hdc, cx - w / 3, cy - h / 2, cx - w / 3 + 2, cy - h / 4, c);
+	fillc(hdc, cx + w / 3 - 1, cy - h / 2, cx + w / 3 + 1, cy - h / 4, c);
+}
+
+static void icon_star(HDC hdc, int cx, int cy, int s, COLORREF c)
+{
+	static const int pt[10][2] = { {0,-100},{24,-31},{95,-31},{38,12},{59,81},{0,38},{-59,81},{-38,12},{-95,-31},{-24,-31} };
+	POINT p[10];
+	int k;
+	for (k = 0; k < 10; k++) { p[k].x = cx + pt[k][0] * s / 100; p[k].y = cy + pt[k][1] * s / 100; }
+	draw_poly(hdc, p, 10, c);
+}
+
+static void icon_info(HDC hdc, int cx, int cy, int s, COLORREF c, COLORREF bg)
+{
+	HBRUSH br = CreateSolidBrush(c);
+	HPEN pen = CreatePen(PS_SOLID, 1, c);
+	HGDIOBJ ob = SelectObject(hdc, br), op = SelectObject(hdc, pen);
+	Ellipse(hdc, cx - s, cy - s, cx + s + 1, cy + s + 1);
+	SelectObject(hdc, ob); SelectObject(hdc, op);
+	DeleteObject(br); DeleteObject(pen);
+	fillc(hdc, cx - 1, cy - s / 2 - 1, cx + 2, cy - s / 2 + 2, bg);
+	fillc(hdc, cx - 1, cy - s / 6, cx + 2, cy + s / 2 + 1, bg);
+}
+
+/* label for the address pill: host only, like Chrome */
+static void pill_label(WCHAR *out, int n, int *secure)
+{
+	const char *u = g_addr_url;
+	*secure = 0;
+	if (!strncmp(u, "about:", 6)) {
+		const char *t = !strncmp(u, "about:home", 10) ? "홈" : !strncmp(u, "about:files", 11) || !strncmp(u, "about:app", 9) ? "내 파일함" :
+			!strncmp(u, "about:bookmarks", 15) ? "즐겨찾기" : !strncmp(u, "about:history", 13) ? "방문 기록" :
+			!strncmp(u, "about:settings", 14) ? "파일함 설정" : !strncmp(u, "about:shortcuts", 15) ? "바로가기 편집" : "M480Web";
+		WCHAR *w = utf8_to_w(t, -1, NULL);
+		wcsncpy(out, w, n - 1); out[n - 1] = 0;
+		free(w);
+		return;
+	}
+	{
+		Url pu;
+		if (url_parse(u, &pu)) {
+			const char *h = pu.host;
+			WCHAR *w;
+			if (!strncmp(h, "www.", 4)) h += 4;
+			if (!strncmp(h, "m.", 2) && strchr(h + 2, '.')) h += 2;
+			*secure = !strcmp(pu.scheme, "https");
+			w = utf8_to_w(h, -1, NULL);
+			wcsncpy(out, w, n - 1); out[n - 1] = 0;
+			free(w);
+			url_free(&pu);
+			return;
 		}
+	}
+	{
+		WCHAR *w = utf8_to_w(u, -1, NULL);
+		wcsncpy(out, w, n - 1); out[n - 1] = 0;
+		free(w);
 	}
 }
 
-static void draw_status(HDC hdc, RECT *cr)
+static void draw_toolbar(HDC hdc, int cw)
 {
-	RECT r = *cr;
-	HBRUSH bg = CreateSolidBrush(g_loading ? DK(RGB(255, 246, 214), RGB(70, 60, 30)) : DK(RGB(236, 238, 242), RGB(34, 36, 42)));
-	WCHAR *w;
-	r.top = r.bottom - g_status_h;
-	FillRect(hdc, &r, bg);
-	DeleteObject(bg);
-	SelectObject(hdc, font_for(0));
-	SetBkMode(hdc, TRANSPARENT);
-	SetTextColor(hdc, DK(RGB(60, 60, 70), RGB(175, 178, 188)));
-	r.left += SC(3); r.right -= SC(3);
-	w = utf8_to_w(g_status, -1, NULL);
-	if (g_doc && !g_loading && g_tlsinfo[0]) {
-		RECT r2 = r;
-		SetTextColor(hdc, DK(RGB(0, 120, 40), RGB(90, 200, 120)));
-		DrawTextW(hdc, L"\x25A0", 1, &r2, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-		r.left += SC(12);
-		SetTextColor(hdc, DK(RGB(60, 60, 70), RGB(175, 178, 188)));
+	RECT r, pr;
+	int bw = tb_btn_w(), cx, cy, s = bw / 4, secure;
+	COLORREF bar = DK(RGB(241, 243, 244), RGB(32, 33, 36));
+	COLORREF pill = DK(RGB(255, 255, 255), RGB(60, 64, 67));
+	COLORREF ink = DK(RGB(60, 64, 67), RGB(232, 234, 237)), dim = DK(RGB(190, 193, 198), RGB(95, 99, 104));
+	COLORREF sub = DK(RGB(95, 99, 104), RGB(189, 193, 198));
+	WCHAR lab[200];
+	HDC mdc;
+	HBITMAP bm;
+	HGDIOBJ old;
+	/* draw off-screen to avoid flicker */
+	mdc = CreateCompatibleDC(hdc);
+	bm = CreateCompatibleBitmap(hdc, cw, g_tb_h);
+	old = SelectObject(mdc, bm);
+	fillc(mdc, 0, 0, cw, g_tb_h, bar);
+	/* back */
+	cx = bw / 2; cy = g_tb_h / 2;
+	icon_arrow(mdc, cx, cy, s, -1, g_hpos > 0 ? ink : dim);
+	/* menu ⋮ */
+	icon_dots(mdc, cw - bw / 2, cy, s, ink);
+	/* pill */
+	tb_pill(&pr, cw);
+	round_rect(mdc, pr.left, pr.top, pr.right, pr.bottom, pr.bottom - pr.top, pill, DK(RGB(218, 220, 224), RGB(60, 64, 67)));
+	if (!IsWindowVisible(g_addr)) {
+		int ph = pr.bottom - pr.top, x = pr.left + ph / 2;
+		pill_label(lab, 200, &secure);
+		if (secure && !g_loading) { icon_lock(mdc, x + SC(3), (pr.top + pr.bottom) / 2 + 1, SC(8), sub, pill); x += SC(12); }
+		SelectObject(mdc, font_for(1 << S_SZ_SH));
+		SetBkMode(mdc, TRANSPARENT);
+		SetTextColor(mdc, ink);
+		r.left = x; r.right = pr.right - ph; r.top = pr.top; r.bottom = pr.bottom;
+		DrawTextW(mdc, lab, -1, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+		/* reload / stop inside the pill */
+		if (g_loading) icon_x(mdc, pr.right - ph / 2 - SC(2), (pr.top + pr.bottom) / 2, s * 3 / 4, sub);
+		else icon_reload(mdc, pr.right - ph / 2 - SC(2), (pr.top + pr.bottom) / 2, s * 3 / 4, sub);
 	}
-	DrawTextW(hdc, w, -1, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-	free(w);
+	/* progress line */
+	if (g_loading) {
+		int h2 = SC(2) + 1, w;
+		COLORREF blue = DK(RGB(26, 115, 232), RGB(138, 180, 248));
+		fillc(mdc, 0, g_tb_h - h2, cw, g_tb_h, DK(RGB(210, 227, 252), RGB(40, 60, 90)));
+		if (g_prog_total > 0) {
+			w = (int)((long)cw * g_prog_got / g_prog_total);
+			if (w < cw / 10) w = cw / 10;
+			fillc(mdc, 0, g_tb_h - h2, w, g_tb_h, blue);
+		} else {
+			/* unknown size: a moving segment */
+			int seg = cw / 3, x0 = (g_prog_phase * cw / 24) % (cw + seg) - seg;
+			fillc(mdc, x0 < 0 ? 0 : x0, g_tb_h - h2, x0 + seg > cw ? cw : x0 + seg, g_tb_h, blue);
+		}
+	} else fillc(mdc, 0, g_tb_h - 1, cw, g_tb_h, DK(RGB(218, 220, 224), RGB(60, 64, 67)));
+	BitBlt(hdc, 0, 0, cw, g_tb_h, mdc, 0, 0, SRCCOPY);
+	SelectObject(mdc, old);
+	DeleteObject(bm);
+	DeleteDC(mdc);
 }
 
 static void layout_children(void)
 {
-	RECT r;
-	int bw = tb_btn_w(), pad = SC(3);
+	RECT r, pr;
+	int ph;
 	GetClientRect(g_hwnd, &r);
-	MoveWindow(g_addr, bw * 3 + pad, pad, r.right - bw * 4 - pad * 2, g_tb_h - pad * 2, TRUE);
-	MoveWindow(g_view, 0, g_tb_h, r.right, r.bottom - g_tb_h - g_status_h, TRUE);
+	tb_pill(&pr, r.right);
+	ph = pr.bottom - pr.top;
+	MoveWindow(g_addr, pr.left + ph / 2, pr.top + SC(2), pr.right - pr.left - ph, ph - SC(4), TRUE);
+	MoveWindow(g_view, 0, g_tb_h, r.right, r.bottom - g_tb_h, TRUE);
 }
+
+static void menu_close(void);
 
 static void apply_font_setting(void)
 {
 	fonts_set_base(SC(g_fontsz[g_set_font]));
 	SendMessageW(g_addr, WM_SETFONT, (WPARAM)font_for(1 << S_SZ_SH), TRUE);
-	g_tb_h = font_height(1 << S_SZ_SH) + SC(12);
-	if (g_tb_h < SC(28)) g_tb_h = SC(28);
-	g_status_h = font_height(0) + SC(4);
+	g_tb_h = font_height(1 << S_SZ_SH) + SC(16);
+	if (g_tb_h < SC(32)) g_tb_h = SC(32);
+	g_status_h = 0;
+	menu_close();
 	layout_children();
 	relayout(1);
 	InvalidateRect(g_hwnd, NULL, TRUE);
+}
+
+/* tap on the address pill: edit the full address */
+static void addr_edit(void)
+{
+	WCHAR *w = utf8_to_w(strncmp(g_addr_url, "about:", 6) ? g_addr_url : "", -1, NULL);
+	menu_close();
+	SetWindowTextW(g_addr, w);
+	free(w);
+	ShowWindow(g_addr, SW_SHOW);
+	SetFocus(g_addr);
+	toolbar_invalidate();
 }
 
 static void go_hist(int delta)
@@ -2698,46 +2951,335 @@ static void tr_apply(TrJob *t)
 	tr_free(t);
 }
 
+/* ---------------- menu panel (Chrome style) ---------------- */
+#define MENUCLASS L"M480WebMenu"
+enum { MK_CMD, MK_TOGGLE, MK_SUB, MK_RADIO, MK_HEAD };
+typedef struct { int id; WCHAR label[48]; int kind, on, grey; } MItem;
+static MItem g_mi[24];
+static int g_nmi, g_msub, g_msel, g_mscroll, g_mrowh, g_mtop;   /* g_mtop: icon row height (main menu only) */
+static int g_mdown, g_mdown_y, g_mmoved, g_mpress = -2;
+
+static void mi_add(int id, const char *label, int kind, int on, int grey)
+{
+	WCHAR *w;
+	if (g_nmi >= 24) return;
+	w = utf8_to_w(label, -1, NULL);
+	g_mi[g_nmi].id = id;
+	wcsncpy(g_mi[g_nmi].label, w, 47); g_mi[g_nmi].label[47] = 0;
+	g_mi[g_nmi].kind = kind; g_mi[g_nmi].on = on; g_mi[g_nmi].grey = grey;
+	g_nmi++;
+	free(w);
+}
+
+static void menu_build(void)
+{
+	static const char *fonts[4] = { "작게", "보통", "크게", "아주 크게" };
+	static const char *uas[4] = { "피처폰 (가장 가벼움)", "모바일 (안드로이드)", "데스크톱 (PC)", "IE Mobile" };
+	int i;
+	g_nmi = 0;
+	if (g_msub == 0) {
+		int about = !g_doc || !strncmp(g_doc->url, "about:", 6);
+		mi_add(M_HOME, "홈", MK_CMD, 0, 0);
+		mi_add(M_BOOKMARKS, "즐겨찾기", MK_CMD, 0, 0);
+		mi_add(M_HISTORY, "방문 기록", MK_CMD, 0, 0);
+		mi_add(M_FILES, "내 파일함", MK_CMD, 0, 0);
+		if (g_doc && g_doc->translated) mi_add(M_TRANSLATE, "원문 보기 (번역 끄기)", MK_CMD, 0, 0);
+		else mi_add(M_TRANSLATE, g_trctl ? "번역 중..." : "한국어로 번역", MK_CMD, 0, g_trctl != NULL || about);
+		mi_add(M_SIMPLE, "단순화 보기", MK_CMD, 0, about);
+		mi_add(M_DARK, "다크 모드", MK_TOGGLE, g_dark, 0);
+		mi_add(M_ADDSC, "홈 바로가기에 추가", MK_CMD, 0, about);
+		mi_add(M_SUB_SET, "설정", MK_SUB, 0, 0);
+		mi_add(M_EXIT, "종료", MK_CMD, 0, 0);
+	} else if (g_msub == 3) {
+		mi_add(M_SUB_BACK, "설정", MK_HEAD, 0, 0);
+		mi_add(M_SUB_FONT, "글자 크기", MK_SUB, 0, 0);
+		mi_add(M_SUB_UA, "브라우저 식별", MK_SUB, 0, 0);
+		mi_add(M_IMAGES, "이미지 표시", MK_TOGGLE, g_images_on, 0);
+		mi_add(M_NAMULITE, "나무위키 가벼운 모드", MK_TOGGLE, g_namulite, 0);
+		mi_add(M_AUTOTR, "외국어 자동 번역", MK_TOGGLE, g_autotr, 0);
+		mi_add(M_EDITSC, "바로가기 편집", MK_CMD, 0, 0);
+		mi_add(M_FBSET, "파일함 설정", MK_CMD, 0, 0);
+		mi_add(M_COOKIES, "쿠키 삭제", MK_CMD, 0, 0);
+	} else if (g_msub == 1) {
+		mi_add(M_SUB_SET, "글자 크기", MK_HEAD, 0, 0);
+		for (i = 0; i < 4; i++) mi_add(M_FONT0 + i, fonts[i], MK_RADIO, g_set_font == i, 0);
+	} else {
+		mi_add(M_SUB_SET, "브라우저 식별", MK_HEAD, 0, 0);
+		for (i = 0; i < 4; i++) mi_add(M_UA0 + i, uas[i], MK_RADIO, g_set_ua == i, 0);
+	}
+	if (g_msel >= g_nmi) g_msel = g_nmi - 1;
+}
+
+static int menu_content_h(void) { return g_mtop + g_nmi * g_mrowh + SC(4); }
+
+static void menu_place(void)
+{
+	RECT cr;
+	int w, h, maxh;
+	GetClientRect(g_hwnd, &cr);
+	g_mrowh = font_height(1 << S_SZ_SH) + SC(14);
+	g_mtop = g_msub == 0 ? g_mrowh + SC(4) : 0;
+	w = cr.right * 7 / 10;
+	if (w < SC(170)) w = cr.right - SC(16);
+	if (w > cr.right - SC(8)) w = cr.right - SC(8);
+	maxh = cr.bottom - g_tb_h - SC(6);
+	h = menu_content_h();
+	if (h > maxh) h = maxh;
+	if (g_mscroll > menu_content_h() - h) g_mscroll = menu_content_h() - h;
+	if (g_mscroll < 0) g_mscroll = 0;
+	MoveWindow(g_menu, cr.right - w - SC(4), g_tb_h - SC(2), w, h, TRUE);
+	InvalidateRect(g_menu, NULL, FALSE);
+}
+
+static void menu_close(void)
+{
+	if (g_menu) {
+		HWND m = g_menu;
+		g_menu = NULL;
+		DestroyWindow(m);
+		if (g_view) SetFocus(g_view);
+	}
+}
+
+/* top icon row of the main menu: forward, bookmark, page info, reload */
+static int menu_icon_at(int x, int w) { return x * 4 / (w ? w : 1); }
+
+static void menu_activate(int row, int icon)
+{
+	int id;
+	if (row == -1) {
+		static const int ids[4] = { M_FWD, M_ADDBM, M_INFO, M_RELOAD };
+		if (icon < 0 || icon > 3) return;
+		if (icon == 0 && g_hpos >= g_nhist - 1) return;
+		menu_close();
+		PostMessageW(g_hwnd, WM_COMMAND, ids[icon], 0);
+		return;
+	}
+	if (row < 0 || row >= g_nmi || g_mi[row].grey) return;
+	id = g_mi[row].id;
+	if (g_mi[row].kind == MK_SUB || g_mi[row].kind == MK_HEAD) {
+		if (g_mi[row].kind == MK_HEAD) g_msub = (g_msub == 3) ? 0 : 3;
+		else g_msub = id == M_SUB_SET ? 3 : id == M_SUB_FONT ? 1 : 2;
+		g_msel = g_msel >= 0 ? 0 : -1;
+		g_mscroll = 0;
+		menu_build();
+		menu_place();
+		return;
+	}
+	menu_close();
+	PostMessageW(g_hwnd, WM_COMMAND, id, 0);
+}
+
+static void menu_paint(HWND h, HDC hdc)
+{
+	RECT r;
+	HDC mdc;
+	HBITMAP bm;
+	HGDIOBJ old;
+	int i, y;
+	COLORREF bg = DK(RGB(255, 255, 255), RGB(41, 42, 45)), ink = DK(RGB(32, 33, 36), RGB(232, 234, 237));
+	COLORREF dim = DK(RGB(170, 172, 176), RGB(110, 112, 118)), sel = DK(RGB(232, 234, 237), RGB(60, 64, 67));
+	COLORREF blue = DK(RGB(26, 115, 232), RGB(138, 180, 248)), line = DK(RGB(218, 220, 224), RGB(70, 72, 77));
+	GetClientRect(h, &r);
+	mdc = CreateCompatibleDC(hdc);
+	bm = CreateCompatibleBitmap(hdc, r.right, r.bottom);
+	old = SelectObject(mdc, bm);
+	fillc(mdc, 0, 0, r.right, r.bottom, bg);
+	SetBkMode(mdc, TRANSPARENT);
+	SelectObject(mdc, font_for(1 << S_SZ_SH));
+	y = -g_mscroll;
+	if (g_mtop) {
+		int k, cw4 = r.right / 4, cy = y + g_mtop / 2, s = g_mrowh / 4;
+		for (k = 0; k < 4; k++) {
+			int cx = cw4 * k + cw4 / 2;
+			if ((g_msel == -1 && g_mpress == -2 + 0 && 0) || (g_mpress == -10 - k)) fillc(mdc, cw4 * k, y, cw4 * (k + 1), y + g_mtop, sel);
+			if (g_msel == -1 - (k + 1)) fillc(mdc, cw4 * k, y, cw4 * (k + 1), y + g_mtop, sel);
+			if (k == 0) icon_arrow(mdc, cx, cy, s, 1, g_hpos < g_nhist - 1 ? ink : dim);
+			else if (k == 1) icon_star(mdc, cx, cy, s + 2, ink);
+			else if (k == 2) icon_info(mdc, cx, cy, s + 1, ink, bg);
+			else if (g_loading) icon_x(mdc, cx, cy, s * 3 / 4, ink);
+			else icon_reload(mdc, cx, cy, s, ink);
+		}
+		fillc(mdc, SC(6), y + g_mtop - 1, r.right - SC(6), y + g_mtop, line);
+		y += g_mtop;
+	}
+	for (i = 0; i < g_nmi; i++, y += g_mrowh) {
+		MItem *m = &g_mi[i];
+		RECT tr;
+		if (y + g_mrowh < 0 || y > r.bottom) continue;
+		if (i == g_msel || i == g_mpress) fillc(mdc, 0, y, r.right, y + g_mrowh, sel);
+		tr.left = SC(14); tr.right = r.right - SC(10); tr.top = y; tr.bottom = y + g_mrowh;
+		if (m->kind == MK_HEAD) {
+			icon_arrow(mdc, SC(14), y + g_mrowh / 2, g_mrowh / 6, -1, ink);
+			tr.left = SC(28);
+			SelectObject(mdc, font_for((1 << S_SZ_SH) | S_B));
+		} else SelectObject(mdc, font_for(1 << S_SZ_SH));
+		SetTextColor(mdc, m->grey ? dim : ink);
+		DrawTextW(mdc, m->label, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+		if (m->kind == MK_TOGGLE) {
+			/* switch: rounded track + knob */
+			int sw = g_mrowh * 6 / 5, sh = g_mrowh / 2, sx = r.right - SC(10) - sw, sy = y + (g_mrowh - sh) / 2;
+			round_rect(mdc, sx, sy, sx + sw, sy + sh, sh, m->on ? blue : DK(RGB(189, 193, 198), RGB(95, 99, 104)), m->on ? blue : DK(RGB(189, 193, 198), RGB(95, 99, 104)));
+			round_rect(mdc, m->on ? sx + sw - sh + 1 : sx + 1, sy + 1, m->on ? sx + sw - 1 : sx + sh - 1, sy + sh - 1, sh, RGB(255, 255, 255), RGB(255, 255, 255));
+		} else if (m->kind == MK_SUB) {
+			int cx = r.right - SC(16), cy = y + g_mrowh / 2, s = g_mrowh / 7;
+			thick_line(mdc, cx - s, cy - s * 2, cx + s, cy, 2, dim);
+			thick_line(mdc, cx + s, cy, cx - s, cy + s * 2, 2, dim);
+		} else if (m->kind == MK_RADIO) {
+			int d = g_mrowh / 3, cx = r.right - SC(14) - d, cy = y + g_mrowh / 2;
+			HPEN pen = CreatePen(PS_SOLID, 2, m->on ? blue : dim);
+			HGDIOBJ op = SelectObject(mdc, pen), ob = SelectObject(mdc, GetStockObject(NULL_BRUSH));
+			Ellipse(mdc, cx - d, cy - d, cx + d, cy + d);
+			SelectObject(mdc, op); SelectObject(mdc, ob);
+			DeleteObject(pen);
+			if (m->on) round_rect(mdc, cx - d / 2, cy - d / 2, cx + d / 2, cy + d / 2, d, blue, blue);
+		}
+		if (m->kind == MK_HEAD) fillc(mdc, SC(6), y + g_mrowh - 1, r.right - SC(6), y + g_mrowh, line);
+	}
+	/* frame */
+	fillc(mdc, 0, 0, r.right, 1, line); fillc(mdc, 0, r.bottom - 1, r.right, r.bottom, line);
+	fillc(mdc, 0, 0, 1, r.bottom, line); fillc(mdc, r.right - 1, 0, r.right, r.bottom, line);
+	BitBlt(hdc, 0, 0, r.right, r.bottom, mdc, 0, 0, SRCCOPY);
+	SelectObject(mdc, old);
+	DeleteObject(bm);
+	DeleteDC(mdc);
+}
+
+/* which row is at y (client); -1 = icon row, -2 = nothing */
+static int menu_row_at(int y)
+{
+	y += g_mscroll;
+	if (g_mtop && y < g_mtop) return -1;
+	y -= g_mtop;
+	if (y < 0) return -2;
+	y /= g_mrowh;
+	return y < g_nmi ? y : -2;
+}
+
+static void menu_ensure_visible(void)
+{
+	RECT r;
+	int top, bot;
+	GetClientRect(g_menu, &r);
+	if (g_msel < 0) { g_mscroll = 0; return; }
+	top = g_mtop + g_msel * g_mrowh;
+	bot = top + g_mrowh;
+	if (top < g_mscroll) g_mscroll = top;
+	if (bot > g_mscroll + r.bottom) g_mscroll = bot - r.bottom;
+}
+
+static LRESULT CALLBACK menu_proc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+	switch (m) {
+	case WM_PAINT: {
+		PAINTSTRUCT ps;
+		HDC hdc = BeginPaint(h, &ps);
+		menu_paint(h, hdc);
+		EndPaint(h, &ps);
+		return 0;
+	}
+	case WM_ERASEBKGND: return 1;
+	case WM_LBUTTONDOWN: {
+		int y = (short)HIWORD(l), x = (short)LOWORD(l), row = menu_row_at(y);
+		RECT r;
+		GetClientRect(h, &r);
+		SetCapture(h);
+		g_mdown = 1; g_mdown_y = y; g_mmoved = 0;
+		g_mpress = row == -1 ? -10 - menu_icon_at(x, r.right) : row;
+		InvalidateRect(h, NULL, FALSE);
+		return 0;
+	}
+	case WM_MOUSEMOVE:
+		if (g_mdown) {
+			int y = (short)HIWORD(l);
+			RECT r;
+			GetClientRect(h, &r);
+			if (!g_mmoved && abs(y - g_mdown_y) > 6) { g_mmoved = 1; g_mpress = -2; }
+			if (g_mmoved && menu_content_h() > r.bottom) {
+				g_mscroll -= y - g_mdown_y;
+				g_mdown_y = y;
+				if (g_mscroll < 0) g_mscroll = 0;
+				if (g_mscroll > menu_content_h() - r.bottom) g_mscroll = menu_content_h() - r.bottom;
+				InvalidateRect(h, NULL, FALSE);
+			}
+		}
+		return 0;
+	case WM_LBUTTONUP: {
+		int y = (short)HIWORD(l), x = (short)LOWORD(l), row = menu_row_at(y);
+		RECT r;
+		ReleaseCapture();
+		if (!g_mdown) return 0;
+		g_mdown = 0;
+		GetClientRect(h, &r);
+		g_mpress = -2;
+		InvalidateRect(h, NULL, FALSE);
+		if (!g_mmoved && row != -2) menu_activate(row, menu_icon_at(x, r.right));
+		return 0;
+	}
+	case WM_KEYDOWN:
+		w = real_vk(h, w);
+		switch (w) {
+		case VK_UP:
+			if (g_msel > 0) g_msel--;
+			else if (g_msel == 0 && g_mtop) g_msel = -1 - 1;           /* icon row, first icon */
+			else if (g_msel < -1) g_msel = g_msel;                       /* stay */
+			else g_msel = 0;
+			menu_ensure_visible(); InvalidateRect(h, NULL, FALSE); return 0;
+		case VK_DOWN:
+			if (g_msel < -1) g_msel = 0;
+			else if (g_msel < g_nmi - 1) g_msel++;
+			menu_ensure_visible(); InvalidateRect(h, NULL, FALSE); return 0;
+		case VK_LEFT:
+			if (g_msel < -1) { if (g_msel < -2) g_msel++; InvalidateRect(h, NULL, FALSE); return 0; }
+			if (g_msub) { g_msub = g_msub == 3 ? 0 : 3; g_msel = 0; g_mscroll = 0; menu_build(); menu_place(); return 0; }
+			return 0;
+		case VK_RIGHT:
+			if (g_msel < -1) { if (g_msel > -5) g_msel--; InvalidateRect(h, NULL, FALSE); return 0; }
+			if (g_msel >= 0 && g_mi[g_msel].kind == MK_SUB) menu_activate(g_msel, 0);
+			return 0;
+		case VK_RETURN:
+			if (g_msel < -1) menu_activate(-1, -2 - g_msel);
+			else if (g_msel >= 0) menu_activate(g_msel, 0);
+			return 0;
+		case VK_BACK: case VK_ESCAPE:
+			if (g_msub) { g_msub = g_msub == 3 ? 0 : 3; g_msel = 0; g_mscroll = 0; menu_build(); menu_place(); }
+			else menu_close();
+			return 0;
+		case VK_F2: return 0;
+		}
+		break;
+	case WM_KEYUP:
+		if (real_vk(h, w) == VK_F2) { menu_close(); return 0; }
+		break;
+	}
+	return DefWindowProcW(h, m, w, l);
+}
+
 static void show_menu(void)
 {
-	HMENU m = CreatePopupMenu(), fm = CreatePopupMenu(), um = CreatePopupMenu();
-	RECT r;
-	POINT pt;
-	int cmd, i;
-	static const WCHAR *fonts[4] = { L"\xC791\xAC8C", L"\xBCF4\xD1B5", L"\xD06C\xAC8C", L"\xC544\xC8FC \xD06C\xAC8C" };
-	static const WCHAR *uas[4] = { L"\xD53C\xCC98\xD3F0 (\xAC00\xC7A5 \xAC00\xBCBC\xC6C0)", L"\xBAA8\xBC14\xC77C (\xC548\xB4DC\xB85C\xC774\xB4DC)", L"\xB370\xC2A4\xD06C\xD1B1 (PC)", L"IE Mobile" };
-	for (i = 0; i < 4; i++) AppendMenuW(fm, MF_STRING | (g_set_font == i ? MF_CHECKED : 0), M_FONT0 + i, fonts[i]);
-	for (i = 0; i < 4; i++) AppendMenuW(um, MF_STRING | (g_set_ua == i ? MF_CHECKED : 0), M_UA0 + i, uas[i]);
-	AppendMenuW(m, MF_STRING, M_HOME, L"\xD648");
-	AppendMenuW(m, MF_STRING, M_RELOAD, L"\xC0C8\xB85C\xACE0\xCE68");
-	if (g_doc && g_doc->translated) AppendMenuW(m, MF_STRING, M_TRANSLATE, L"원문 보기 (번역 끄기)");
-	else AppendMenuW(m, MF_STRING | (g_trctl ? MF_GRAYED : 0), M_TRANSLATE, g_trctl ? L"번역 중..." : L"한국어로 번역");
-	AppendMenuW(m, MF_STRING | (g_autotr ? MF_CHECKED : 0), M_AUTOTR, L"외국어 페이지 자동 번역");
-	AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-	AppendMenuW(m, MF_STRING, M_ADDBM, L"\xC990\xACA8\xCC3E\xAE30 \xCD94\xAC00");
-	AppendMenuW(m, MF_STRING, M_FILES, L"내 파일함 (GitHub)");
-	AppendMenuW(m, MF_STRING, M_ADDSC, L"바로가기에 추가");
-	AppendMenuW(m, MF_STRING, M_EDITSC, L"바로가기 편집");
-	AppendMenuW(m, MF_STRING, M_BOOKMARKS, L"\xC990\xACA8\xCC3E\xAE30 \xBAA9\xB85D");
-	AppendMenuW(m, MF_STRING, M_HISTORY, L"\xBC29\xBB38 \xAE30\xB85D");
-	AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-	AppendMenuW(m, MF_STRING, M_SIMPLE, L"\xB2E8\xC21C\xD654 \xBCF4\xAE30 (FrogFind)");
-	AppendMenuW(m, MF_STRING | (g_dark ? MF_CHECKED : 0), M_DARK, L"다크 모드 (어두운 화면)");
-	AppendMenuW(m, MF_STRING | (g_images_on ? MF_CHECKED : 0), M_IMAGES, L"\xC774\xBBF8\xC9C0 \xD45C\xC2DC");
-	AppendMenuW(m, MF_POPUP, (UINT_PTR)fm, L"\xAE00\xC790 \xD06C\xAE30");
-	AppendMenuW(m, MF_POPUP, (UINT_PTR)um, L"\xBE0C\xB77C\xC6B0\xC800 \xC2DD\xBCC4");
-	AppendMenuW(m, MF_STRING, M_TOP, L"\xB9E8 \xC704\xB85C");
-	AppendMenuW(m, MF_STRING, M_BOTTOM, L"\xB9E8 \xC544\xB798\xB85C");
-	AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-	AppendMenuW(m, MF_STRING, M_INFO, L"\xD398\xC774\xC9C0 \xC815\xBCF4");
-	AppendMenuW(m, MF_STRING, M_COOKIES, L"\xCFE0\xD0A4 \xC0AD\xC81C");
-	AppendMenuW(m, MF_STRING, M_EXIT, L"\xC885\xB8CC");
-	GetClientRect(g_hwnd, &r);
-	pt.x = r.right; pt.y = g_tb_h;
-	ClientToScreen(g_hwnd, &pt);
-	cmd = TrackPopupMenuEx(m, TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_TOPALIGN, pt.x, pt.y, g_hwnd, NULL);
-	DestroyMenu(m);
-	if (cmd) SendMessageW(g_hwnd, WM_COMMAND, cmd, 0);
+	static int reg;
+	if (g_menu) { menu_close(); return; }
+	if (!reg) {
+		WNDCLASSW wc;
+		memset(&wc, 0, sizeof wc);
+		wc.lpfnWndProc = menu_proc;
+		wc.hInstance = g_inst;
+		wc.lpszClassName = MENUCLASS;
+		RegisterClassW(&wc);
+		reg = 1;
+	}
+	field_commit(1);
+	picker_close();
+	g_msub = 0;
+	g_msel = -1;
+	g_mscroll = 0;
+	g_mpress = -2;
+	menu_build();
+	g_menu = CreateWindowExW(0, MENUCLASS, L"", WS_CHILD | WS_VISIBLE, 0, 0, 10, 10, g_hwnd, NULL, g_inst, NULL);
+	if (!g_menu) return;
+	menu_place();
+	SetWindowPos(g_menu, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+	SetFocus(g_menu);
 }
 
 static LRESULT CALLBACK addr_proc(HWND h, UINT m, WPARAM w, LPARAM l)
@@ -2765,7 +3307,8 @@ static LRESULT CALLBACK addr_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 	}
 	if (m == WM_KILLFOCUS) {
 		sip_show(0);
-		if (g_doc && !g_loading) addr_set(g_doc->url);
+		ShowWindow(h, SW_HIDE);
+		toolbar_invalidate();
 	}
 	return CallWindowProcW(g_addr_proc, h, m, w, l);
 }
@@ -2798,7 +3341,7 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 		wc.hbrBackground = NULL;
 		RegisterClassW(&wc);
 		g_hwnd = h;
-		g_addr = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL, 0, 0, 10, 10, h, (HMENU)ID_ADDR, g_inst, NULL);
+		g_addr = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL, 0, 0, 10, 10, h, (HMENU)ID_ADDR, g_inst, NULL);
 		g_addr_proc = (WNDPROC)SetWindowLongW(g_addr, GWL_WNDPROC, (LONG)addr_proc);
 		g_view = CreateWindowExW(0, VIEWCLASS, L"", WS_CHILD | WS_VISIBLE, 0, 0, 10, 10, h, NULL, g_inst, NULL);
 		return 0;
@@ -2813,7 +3356,6 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 		RECT r;
 		GetClientRect(h, &r);
 		draw_toolbar(hdc, r.right);
-		draw_status(hdc, &r);
 		EndPaint(h, &ps);
 		return 0;
 	}
@@ -2823,18 +3365,22 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 		RECT r, cr;
 		POINT pt;
 		int i;
+		int bw = tb_btn_w();
 		pt.x = (short)LOWORD(l); pt.y = (short)HIWORD(l);
 		GetClientRect(h, &cr);
-		for (i = 0; i < 4; i++) {
-			tb_rect(i, &r, cr.right);
-			if (PtInRect(&r, pt)) {
-				if (i == TB_BACK) go_hist(-1);
-				else if (i == TB_FWD) go_hist(1);
-				else if (i == TB_RELOAD) { if (g_loading) { stop_all(); status_set("\xEC\xB7\xA8\xEC\x86\x8C\xEB\x90\xA8"); } else if (g_doc) navigate(g_doc->url, NULL, 0, NULL, NAV_RELOAD); }
-				else show_menu();
-				return 0;
-			}
+		(void)i;
+		if (pt.y >= g_tb_h) return 0;
+		if (pt.x >= cr.right - bw) { show_menu(); return 0; }
+		menu_close();
+		if (pt.x < bw) { go_hist(-1); return 0; }
+		tb_pill(&r, cr.right);
+		if (pt.x >= r.right - (r.bottom - r.top) - SC(4)) {
+			/* reload / stop inside the pill */
+			if (g_loading) { stop_all(); status_set("중지했습니다"); }
+			else if (g_doc) navigate(g_doc->url, NULL, 0, NULL, NAV_RELOAD);
+			return 0;
 		}
+		addr_edit();
 		return 0;
 	}
 	case WM_COMMAND:
@@ -2846,6 +3392,9 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 			if (HIWORD(w) == 0xFFFF) picker_close();
 			return 0;
 		case M_HOME: navigate("about:home", NULL, 0, NULL, NAV_NEW); return 0;
+		case M_FWD: go_hist(1); return 0;
+		case M_FBSET: navigate("about:settings", NULL, 0, NULL, NAV_NEW); return 0;
+		case M_NAMULITE: g_namulite = !g_namulite; settings_save(); status_set(g_namulite ? "나무위키 가벼운 모드 켬" : "나무위키 가벼운 모드 끔"); return 0;
 		case M_RELOAD: if (g_doc) navigate(g_doc->url, NULL, 0, NULL, NAV_RELOAD); return 0;
 		case M_ADDBM:
 			if (g_doc && strncmp(g_doc->url, "about:", 6)) {
@@ -2919,6 +3468,16 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 		}
 		break;
 	case WM_TIMER:
+		if (w == TM_TOAST) { KillTimer(h, TM_TOAST); g_toast[0] = 0; InvalidateRect(g_view, NULL, FALSE); return 0; }
+		if (w == TM_PROG) {
+			RECT pr;
+			if (!g_loading) KillTimer(h, TM_PROG);
+			g_prog_phase++;
+			GetClientRect(h, &pr);
+			pr.top = g_tb_h - SC(4); pr.bottom = g_tb_h;
+			InvalidateRect(h, NULL, FALSE);
+			return 0;
+		}
 		if (w == TM_SBREP) {
 			if (!g_sbdrag) { KillTimer(h, TM_SBREP); return 0; }
 			sb_step(g_sbdrag == 1 ? -1 : 1);
@@ -2955,12 +3514,9 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 		on_loaded((Job *)l);
 		return 0;
 	case WM_APP_PROGRESS: {
-		char s[80];
-		if ((int)l == -9) _snprintf(s, sizeof s, "본문이 비어 있어 원본 글을 받는 중...");
-		else if ((int)l <= -3) _snprintf(s, sizeof s, "본문이 비어 있어 다시 받는 중... (%d)", -2 - (int)l);
-		else if ((int)l > 0) _snprintf(s, sizeof s, "\xEB\xB6\x88\xEB\x9F\xAC\xEC\x98\xA4\xEB\x8A\x94 \xEC\xA4\x91... %d / %d KB", (int)w / 1024, (int)l / 1024);
-		else _snprintf(s, sizeof s, "\xEB\xB6\x88\xEB\x9F\xAC\xEC\x98\xA4\xEB\x8A\x94 \xEC\xA4\x91... %d KB", (int)w / 1024);
-		status_set(s);
+		if ((int)l == -9) status_set("본문이 비어 있어 원본 글을 받는 중...");
+		else if ((int)l <= -3) status_set("본문이 비어 있어 다시 받는 중...");
+		else { g_prog_got = (int)w; g_prog_total = (int)l > 0 ? (int)l : 0; toolbar_invalidate(); }
 		return 0;
 	}
 	case WM_CTLCOLOREDIT: case WM_CTLCOLORLISTBOX: case WM_CTLCOLORSTATIC:
@@ -3038,9 +3594,9 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, LPWSTR cmd, int show)
 	settings_load();
 	if (!g_token[0]) load_token_file();
 	fonts_set_base(SC(g_fontsz[g_set_font]));
-	g_tb_h = font_height(1 << S_SZ_SH) + SC(12);
-	if (g_tb_h < SC(28)) g_tb_h = SC(28);
-	g_status_h = font_height(0) + SC(4);
+	g_tb_h = font_height(1 << S_SZ_SH) + SC(16);
+	if (g_tb_h < SC(32)) g_tb_h = SC(32);
+	g_status_h = 0;
 	net_init();
 	net_set_ua(g_uas[g_set_ua]);
 	apply_auth();

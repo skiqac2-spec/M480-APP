@@ -538,6 +538,16 @@ static void frame(HDC hdc, int l, int t, int r_, int b, COLORREF c)
 	fill(hdc, r_ - 1, t, r_, b, c);
 }
 
+static void rrect(HDC hdc, int l, int t, int r, int b, int rad, COLORREF fillc, COLORREF linec)
+{
+	HBRUSH br = CreateSolidBrush(fillc);
+	HPEN pen = CreatePen(PS_SOLID, 1, linec);
+	HGDIOBJ ob = SelectObject(hdc, br), op = SelectObject(hdc, pen);
+	RoundRect(hdc, l, t, r, b, rad, rad);
+	SelectObject(hdc, ob); SelectObject(hdc, op);
+	DeleteObject(br); DeleteObject(pen);
+}
+
 static void draw_ctl(Layout *L, HDC hdc, Ctl *c, int x, int y, int w, int h, int pressed)
 {
 	int st = 1 << S_SZ_SH;
@@ -551,9 +561,9 @@ static void draw_ctl(Layout *L, HDC hdc, Ctl *c, int x, int y, int w, int h, int
 	case CT_TEXT: case CT_PASSWORD: case CT_TEXTAREA: {
 		const WCHAR *v = c->value ? c->value : L"";
 		int n = (int)wcslen(v);
-		fill(hdc, x, y, x + w, y + h, DK(RGB(255, 255, 255), RGB(40, 42, 48)));
-		frame(hdc, x, y, x + w, y + h, pressed ? DK(RGB(0, 90, 220), RGB(110, 160, 255)) : DK(RGB(130, 130, 130), RGB(110, 112, 120)));
-		r.left += SC(3); r.right -= SC(3); r.top += SC(3);
+		rrect(hdc, x, y, x + w, y + h, SC(8), DK(RGB(255, 255, 255), RGB(48, 49, 52)),
+		      pressed ? DK(RGB(26, 115, 232), RGB(138, 180, 248)) : DK(RGB(189, 193, 198), RGB(95, 99, 104)));
+		r.left += SC(5); r.right -= SC(5); r.top += SC(3);
 		if (n == 0 && c->label) {
 			SetTextColor(hdc, DK(RGB(160, 160, 160), RGB(120, 120, 125)));
 			DrawTextW(hdc, c->label, -1, &r, DT_LEFT | DT_TOP | DT_NOPREFIX | (c->type == CT_TEXTAREA ? DT_WORDBREAK : DT_SINGLELINE));
@@ -598,9 +608,9 @@ static void draw_ctl(Layout *L, HDC hdc, Ctl *c, int x, int y, int w, int h, int
 	}
 	case CT_SELECT: {
 		const WCHAR *l = (c->nopt > 0 && c->sel < c->nopt) ? c->opt_label[c->sel] : L"";
-		fill(hdc, x, y, x + w, y + h, DK(RGB(245, 245, 245), RGB(48, 50, 56)));
-		frame(hdc, x, y, x + w, y + h, pressed ? DK(RGB(0, 90, 220), RGB(110, 160, 255)) : DK(RGB(130, 130, 130), RGB(110, 112, 120)));
-		r.left += SC(3); r.right -= SC(18);
+		rrect(hdc, x, y, x + w, y + h, SC(8), DK(RGB(255, 255, 255), RGB(48, 49, 52)),
+		      pressed ? DK(RGB(26, 115, 232), RGB(138, 180, 248)) : DK(RGB(189, 193, 198), RGB(95, 99, 104)));
+		r.left += SC(5); r.right -= SC(18);
 		DrawTextW(hdc, l, -1, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 		r.left = x + w - SC(16); r.right = x + w;
 		DrawTextW(hdc, L"\x25BC", 1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -611,8 +621,10 @@ static void draw_ctl(Layout *L, HDC hdc, Ctl *c, int x, int y, int w, int h, int
 		DrawTextW(hdc, L"[\xD30C\xC77C \xCCA8\xBD80 \xBD88\xAC00]", -1, &r, DT_LEFT | DT_SINGLELINE);
 		break;
 	default:
-		fill(hdc, x, y, x + w, y + h, pressed ? DK(RGB(170, 200, 240), RGB(70, 95, 140)) : DK(RGB(225, 225, 230), RGB(60, 62, 70)));
-		frame(hdc, x, y, x + w, y + h, DK(RGB(120, 120, 130), RGB(100, 102, 112)));
+		/* Chrome-like filled button */
+		rrect(hdc, x, y, x + w, y + h, SC(8), pressed ? DK(RGB(23, 78, 166), RGB(100, 150, 230)) : DK(RGB(26, 115, 232), RGB(138, 180, 248)),
+		      pressed ? DK(RGB(23, 78, 166), RGB(100, 150, 230)) : DK(RGB(26, 115, 232), RGB(138, 180, 248)));
+		SetTextColor(hdc, DK(RGB(255, 255, 255), RGB(32, 33, 36)));
 		DrawTextW(hdc, c->label ? c->label : L"", -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 		break;
 	}

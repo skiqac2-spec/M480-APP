@@ -1282,8 +1282,39 @@ Doc *html_parse(const char *bytes, int len, const char *url, const char *charset
 	return html_parse_ex(bytes, len, url, charset_hint, is_text, 0);
 }
 
-Doc *html_parse_ex(const char *bytes, int len, const char *url, const char *charset_hint, int is_text, int flags)
+/* drop <script>/<style> blocks before text conversion: namu.wiki pages carry
+   hundreds of KB of script data that would otherwise be converted and scanned */
+static char *strip_scripts(const char *s, int n, int *outn)
 {
+	Buf o;
+	int i = 0;
+	buf_init(&o);
+	while (i < n) {
+		const char *lt = memchr(s + i, '<', n - i);
+		int k;
+		if (!lt) { buf_add(&o, s + i, n - i); break; }
+		k = (int)(lt - s);
+		buf_add(&o, s + i, k - i);
+		i = k;
+		if (n - i > 7 && (strnieq(s + i, "<script", 7) || strnieq(s + i, "<style", 6))) {
+			const char *tag = strnieq(s + i, "<script", 7) ? "</script" : "</style";
+			int tl = (int)strlen(tag), j = i + 6;
+			while (j < n - tl && !(s[j] == '<' && strnieq(s + j, tag, tl))) j++;
+			while (j < n && s[j] != '>') j++;
+			i = j + 1;
+			continue;
+		}
+		buf_addc(&o, '<');
+		i++;
+	}
+	*outn = o.len;
+	return buf_detach(&o);
+}
+
+Doc *html_parse_ex(const char *bytes0, int len, const char *url, const char *charset_hint, int is_text, int flags)
+{
+	char *stripped = NULL;
+	const char *bytes = bytes0;
 	Doc *d = (Doc *)calloc(1, sizeof(Doc));
 	B *b = (B *)calloc(1, sizeof(B));
 	WCHAR *w = NULL;
@@ -1293,6 +1324,12 @@ Doc *html_parse_ex(const char *bytes, int len, const char *url, const char *char
 	d->refs = 1;
 	d->url = xstrdup(url);
 	d->base = xstrdup(url);
+	if ((flags & HP_NAMU) && !is_text && len > 0) {
+		/* only for UTF-8 pages: byte scanning for '<' is safe there */
+		stripped = strip_scripts(bytes, len, &len);
+		bytes = stripped;
+		u = (const unsigned char *)bytes;
+	}
 	if (len >= 3 && u[0] == 0xEF && u[1] == 0xBB && u[2] == 0xBF) { cp = CP_UTF8; bytes += 3; len -= 3; }
 	else if (len >= 2 && u[0] == 0xFF && u[1] == 0xFE) { cp = 1200; bytes += 2; len -= 2; }
 	if (!cp && !is_text) cp = sniff_meta(bytes, len);
@@ -1333,6 +1370,7 @@ Doc *html_parse_ex(const char *bytes, int len, const char *url, const char *char
 	free(b->opt_value);
 	free(b);
 	free(w);
+	free(stripped);
 	if (!d->text.p) wbuf_addc(&d->text, 0), d->text.len = 0;
 	return d;
 }
