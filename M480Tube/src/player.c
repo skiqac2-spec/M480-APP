@@ -438,7 +438,8 @@ struct Player {
 	long resume_note;
 	DWORD open_tick, prog_tick;   /* stall watchdog */
 	long prog_v, prog_a;             /* >0: show 'resumed from' once playback starts */
-	volatile int bg;              /* screen off: audio only, video decoding stopped */
+	volatile int bg;
+	int pip, pip_hidden, pip_ori;  /* small floating window / tucked away at the edge */              /* screen off: audio only, video decoding stopped */
 	DWORD idle_tick;
 	volatile LONG seek_gen;
 	volatile long seek_ms;
@@ -580,7 +581,7 @@ static void yuv_to_565(const AVFrame *f, unsigned short *dst, int w, int h, int 
    controls floating on top; a normal video in portrait sits above the controls */
 static int floating(Player *p)
 {
-	return p->ori != ORI_PORTRAIT || p->srch > p->srcw;
+	return p->pip || p->ori != ORI_PORTRAIT || p->srch > p->srcw;
 }
 
 static void layout(Player *p)
@@ -591,7 +592,7 @@ static void layout(Player *p)
 	else { ax = 0; ay = TB; AW = p->LW; AH = p->LH - TB - BB; }
 	if (AW < 16) AW = 16;
 	if (AH < 16) AH = 16;
-	if (p->fill && floating(p)) { vw = AW; vh = AH; }
+	if (p->fill && floating(p) && !p->pip) { vw = AW; vh = AH; }
 	else {
 		/* largest size with the video's own aspect ratio that fits */
 		vw = AW;
@@ -735,7 +736,8 @@ static void draw_overlay(Player *p, HDC dc)
 	draw_button(dc, 2, 2, 58, TB - 2, "< 목록");
 	draw_button(dc, p->LW - 50, 2, p->LW - 2, TB - 2, "회전");
 	draw_button(dc, p->LW - 100, 2, p->LW - 54, TB - 2, p->fill ? "채움" : "비율");
-	SetRect(&rc, 62, 0, p->LW - 104, TB);
+	draw_button(dc, p->LW - 146, 2, p->LW - 104, TB - 2, "PIP");
+	SetRect(&rc, 62, 0, p->LW - 150, TB);
 	text_u8(dc, p->title, &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | TXT_ELLIPSIS | DT_NOPREFIX);
 	/* bottom bar */
 	fill(dc, 0, y, p->LW, y + BB, RGB(28, 28, 28));
@@ -857,6 +859,39 @@ static void compose(Player *p)
 	int y;
 	int ovl = p->ovl || !floating(p) || p->paused || p->state != PS_PLAYING;
 	if (!cv || !cdc) return;
+	if (p->pip) {
+		/* small window: just the picture, a close box and a pause mark */
+		if (p->pip_hidden) {
+			int k, cy = p->LH / 2;
+			fill(cdc, 0, 0, p->LW, p->LH, RGB(60, 60, 60));
+			fill(cdc, 0, 0, 2, p->LH, RGB(230, 33, 23));
+			for (k = 0; k < 6; k++)    /* arrow pointing back into the screen */
+				if (p->pip_hidden == 1) fill(cdc, p->LW / 2 - 3 + k, cy - k, p->LW / 2 - 2 + k, cy + k + 1, RGB(255, 255, 255));
+				else fill(cdc, p->LW / 2 + 3 - k, cy - k, p->LW / 2 + 4 - k, cy + k + 1, RGB(255, 255, 255));
+			GDIFLUSH();
+			return;
+		}
+		if (p->need_clear) { memset(cv, 0, (size_t)cs * 2 * p->LH); p->need_clear = 0; }
+		if (p->vframe && p->have_frame)
+			for (y = 0; y < p->vfh; y++)
+				memcpy(cv + (p->vrect.top + y) * cs + p->vrect.left, p->vframe + y * p->vfw, p->vfw * 2);
+		fill(cdc, p->LW - 20, 0, p->LW, 20, RGB(40, 40, 40));
+		{
+			int k;
+			for (k = 0; k < 10; k++) {      /* × */
+				fill(cdc, p->LW - 15 + k, 5 + k, p->LW - 13 + k, 6 + k, RGB(255, 255, 255));
+				fill(cdc, p->LW - 6 - k, 5 + k, p->LW - 4 - k, 6 + k, RGB(255, 255, 255));
+			}
+		}
+		if (p->paused || p->state != PS_PLAYING) {
+			int cx = p->LW / 2, cy = p->LH / 2;
+			fill(cdc, cx - 14, cy - 12, cx + 14, cy + 12, RGB(0, 0, 0));
+			if (p->paused) { fill(cdc, cx - 7, cy - 8, cx - 2, cy + 8, RGB(255, 255, 255)); fill(cdc, cx + 2, cy - 8, cx + 7, cy + 8, RGB(255, 255, 255)); }
+			else { fill(cdc, cx - 8, cy - 1, cx - 4, cy + 2, RGB(255, 255, 255)); fill(cdc, cx - 1, cy - 1, cx + 2, cy + 2, RGB(255, 255, 255)); fill(cdc, cx + 5, cy - 1, cx + 8, cy + 2, RGB(255, 255, 255)); }
+		}
+		GDIFLUSH();
+		return;
+	}
 	if (p->need_clear) {
 		memset(cv, 0, (size_t)cs * 2 * p->LH);
 		p->need_clear = 0;
@@ -1685,7 +1720,26 @@ void player_resize(Player *p)
 	InvalidateRect(p->hwnd, NULL, FALSE);
 }
 
-int player_orientation(Player *p) { return p->ori; }
+int player_orientation(Player *p) { return p->pip ? p->pip_ori : p->ori; }
+
+/* picture-in-picture: the window becomes small (and upright); hidden = tucked at an
+   edge (1 left, 2 right): only the sound plays */
+void player_set_pip(Player *p, int on, int hidden)
+{
+	EnterCriticalSection(&p->cs);
+	if (on && !p->pip) { p->pip_ori = p->ori; p->ori = ORI_PORTRAIT; }
+	if (!on && p->pip) p->ori = p->pip_ori;
+	p->pip = on;
+	p->pip_hidden = on ? hidden : 0;
+	p->ovl = 0;
+	p->need_clear = 1;
+	LeaveCriticalSection(&p->cs);
+}
+
+static void toggle_pause(Player *p);
+void player_toggle_pause(Player *p) { toggle_pause(p); InvalidateRect(p->hwnd, NULL, FALSE); }
+
+void player_src_size(Player *p, int *w, int *h) { *w = p->srcw; *h = p->srch; }
 
 static void do_seek(Player *p, long ms)
 {
@@ -1771,6 +1825,7 @@ int player_tap(Player *p, int x, int y)
 	p->ovl_tick = GetTickCount();
 	if (ly < TB) {
 		if (lx < 60) return TAP_BACK;
+		if (lx > p->LW - 150 && lx <= p->LW - 102) return TAP_PIP;
 		if (lx > p->LW - 52) {
 			EnterCriticalSection(&p->cs);
 			p->ori = (p->ori + 1) % 3;
@@ -1834,7 +1889,7 @@ void player_tick(Player *p)
 	/* keep the sound going with the screen off (power button) while playing */
 	power_keep(playing && p->has_audio && !p->audio_dead);
 	{
-		int bg = g_screen_off && playing && p->has_audio && !p->audio_dead;
+		int bg = (g_screen_off || p->pip_hidden) && playing && p->has_audio && !p->audio_dead;
 		if (bg != p->bg) { p->bg = bg; if (!bg) p->need_clear = 1; }
 	}
 	/* while watching, don't let the screen time out */

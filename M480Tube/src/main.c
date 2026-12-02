@@ -22,7 +22,7 @@
 
 #define APPNAME   L"M480Tube"
 #define PLAYCLASS L"M480TubePlayer"
-#define VERSION   "4.0"
+#define VERSION   "4.1"
 
 unsigned short *thumb_decode(const unsigned char *data, int len, int tw, int th);
 
@@ -41,6 +41,7 @@ unsigned short *thumb_decode(const unsigned char *data, int len, int tw, int th)
 #define TM_HOLD 3
 #define TM_SBREP 9
 #define TM_IME 10
+#define TM_PIPTAP 11
 
 #ifdef _WIN32_WCE
 #define THREAD_FLAGS 0x00010000
@@ -162,6 +163,13 @@ static int g_pressed = -1, g_pressed_ch;
 /* player */
 static Player *g_player;
 static volatile int g_player_busy;   /* a video is open: background loading waits */
+/* picture-in-picture: small always-on-top window, can be pushed off an edge to hide */
+static int g_pip, g_pip_hidden;      /* hidden: 1 left edge, 2 right edge */
+static int g_pip_again;              /* re-opening a stuck video that was in PiP */
+static RECT g_pip_rc;                /* last visible position */
+static int g_pip_down, g_pip_moved, g_pip_dx, g_pip_dy, g_pip_sx, g_pip_sy, g_pip_taps;
+#define PIP_HANDLE_W 18
+#define PIP_HANDLE_H 56
 static volatile int g_opening;
 
 static View *cur(void)
@@ -961,7 +969,7 @@ static DWORD WINAPI thumb_thread(LPVOID arg)
 		char id[16];
 		int i, k = -1, tw, th;
 		DWORD newest = 0;
-		if (g_player_busy) { Sleep(300); continue; }   /* a video is playing: leave it the network */
+		if (g_player_busy && !g_pip) { Sleep(300); continue; }   /* a video is playing: leave it the network */
 		EnterCriticalSection(&g_lcs);
 		/* most recently wanted first (= what is on screen now) */
 		for (i = 0; i < TMAX; i++)
@@ -1523,12 +1531,15 @@ static DWORD WINAPI streams_thread(LPVOID arg)
 }
 
 static void open_video_ex(int idx, int from_start);
+static void close_player(void);
+static void pip_enter(void);
 static void open_video(int idx) { open_video_ex(idx, 0); }
 static void open_video_ex(int idx, int from_start)
 {
 	StreamJob *j;
 	HANDLE th;
 	View *v = cur();
+	if (g_pip && g_player && idx >= 0 && idx < v->list.n) close_player();   /* PiP: the new video takes its place */
 	if (g_opening || g_player || idx < 0 || idx >= v->list.n) return;
 	j = (StreamJob *)calloc(1, sizeof(StreamJob));
 	strcpy(j->id, v->list.items[idx].id);
@@ -1592,6 +1603,7 @@ static void on_streams(StreamJob *j)
 			SetTimer(h, TM_PLAYER, 250, NULL);
 			SetForegroundWindow(h);
 			status_set("");
+			if (g_pip_again) { g_pip_again = 0; pip_enter(); }
 		}
 	}
 	yt_streams_free(&j->s);
@@ -1616,15 +1628,188 @@ static void close_player(void)
 			g_player_busy = 0;
 		}
 		g_play_hwnd = NULL;
-		fullscreen(h, 0);
+		if (!g_pip) fullscreen(h, 0);
+		g_pip = g_pip_hidden = 0;
+		g_pip_down = 0;
 		DestroyWindow(h);
 		SetForegroundWindow(g_hwnd);
 		InvalidateRect(g_hwnd, NULL, TRUE);
 	}
 }
 
+static void pip_work(RECT *wa)
+{
+#ifdef _WIN32_WCE
+	if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, wa, 0))
+#endif
+		SetRect(wa, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+}
+
+/* default PiP size: a bit over a quarter of the screen, in the video's shape */
+static void pip_default_rect(RECT *r)
+{
+	RECT wa;
+	int sw, sh, vw = 16, vh = 9, w, h;
+	pip_work(&wa);
+	sw = GetSystemMetrics(SM_CXSCREEN);
+	sh = GetSystemMetrics(SM_CYSCREEN);
+	if (g_player) { player_src_size(g_player, &vw, &vh); if (vw <= 0 || vh <= 0) { vw = 16; vh = 9; } }
+	if (vw >= vh) {
+		w = (sw < sh ? sw : sh) * 62 / 100;
+		h = w * vh / vw;
+	} else {
+		h = sh * 42 / 100;
+		w = h * vw / vh;
+	}
+	SetRect(r, wa.right - w - 3, wa.top + 3, wa.right - 3, wa.top + 3 + h);   /* top right */
+}
+
+static void pip_place(const RECT *r)
+{
+	HWND h = g_play_hwnd;
+	if (!h) return;
+	SetWindowPos(h, HWND_TOPMOST, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
+static void pip_enter(void)
+{
+	HWND h = g_play_hwnd;
+	if (!h || !g_player || g_pip) return;
+	g_pip = 1;
+	g_pip_hidden = 0;
+	if (IsRectEmpty(&g_pip_rc)) pip_default_rect(&g_pip_rc);
+	else {
+		/* keep the last spot but take this video's shape */
+		RECT d;
+		pip_default_rect(&d);
+		OffsetRect(&d, g_pip_rc.left - d.left, g_pip_rc.top - d.top);
+		g_pip_rc = d;
+	}
+	fullscreen(h, 0);
+	player_set_pip(g_player, 1, 0);
+	SetWindowLongW(h, GWL_STYLE, WS_POPUP | WS_BORDER | WS_VISIBLE);
+	pip_place(&g_pip_rc);
+	SetForegroundWindow(g_hwnd);       /* back to the list, the video floats on top */
+	InvalidateRect(g_hwnd, NULL, TRUE);
+	status_set("PIP: 끌어서 옮기기 · 화면 옆으로 밀면 숨기 · 한 번 누르면 일시정지 · 두 번 누르면 크게");
+}
+
+static void pip_leave(void)
+{
+	HWND h = g_play_hwnd;
+	if (!h || !g_pip) return;
+	g_pip = 0;
+	g_pip_hidden = 0;
+	if (g_player) player_set_pip(g_player, 0, 0);
+	SetWindowLongW(h, GWL_STYLE, WS_VISIBLE);
+	SetWindowPos(h, HWND_NOTOPMOST, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), SWP_SHOWWINDOW);
+	SetForegroundWindow(h);
+	fullscreen(h, 1);
+	if (g_player) player_resize(g_player);
+}
+
+/* pushed past an edge: tuck away, leaving a small handle */
+static void pip_hide(int side)
+{
+	RECT wa, r;
+	int cy;
+	pip_work(&wa);
+	g_pip_hidden = side;
+	cy = (g_pip_rc.top + g_pip_rc.bottom) / 2;
+	if (cy - PIP_HANDLE_H / 2 < wa.top) cy = wa.top + PIP_HANDLE_H / 2;
+	if (side == 1) SetRect(&r, 0, cy - PIP_HANDLE_H / 2, PIP_HANDLE_W, cy + PIP_HANDLE_H / 2);
+	else SetRect(&r, GetSystemMetrics(SM_CXSCREEN) - PIP_HANDLE_W, cy - PIP_HANDLE_H / 2, GetSystemMetrics(SM_CXSCREEN), cy + PIP_HANDLE_H / 2);
+	if (g_player) player_set_pip(g_player, 1, side);
+	pip_place(&r);
+}
+
+static void pip_show(void)
+{
+	RECT wa;
+	int w = g_pip_rc.right - g_pip_rc.left, sw = GetSystemMetrics(SM_CXSCREEN);
+	pip_work(&wa);
+	/* come back fully on screen on the side it was hidden */
+	if (g_pip_hidden == 1) OffsetRect(&g_pip_rc, 3 - g_pip_rc.left, 0);
+	else OffsetRect(&g_pip_rc, sw - 3 - w - g_pip_rc.left, 0);
+	g_pip_hidden = 0;
+	if (g_player) player_set_pip(g_player, 1, 0);
+	pip_place(&g_pip_rc);
+}
+
+/* finger lifted after a drag: hide if pushed off an edge, else keep it on screen */
+static void pip_drop(void)
+{
+	RECT wr, wa;
+	int w, hgt, sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+	GetWindowRect(g_play_hwnd, &wr);
+	w = wr.right - wr.left;
+	hgt = wr.bottom - wr.top;
+	pip_work(&wa);
+	g_pip_rc = wr;
+	if (wr.left < -w / 3) { pip_hide(1); return; }
+	if (wr.right > sw + w / 3) { pip_hide(2); return; }
+	if (g_pip_rc.left < 0) OffsetRect(&g_pip_rc, -g_pip_rc.left, 0);
+	if (g_pip_rc.right > sw) OffsetRect(&g_pip_rc, sw - g_pip_rc.right, 0);
+	if (g_pip_rc.top < wa.top) OffsetRect(&g_pip_rc, 0, wa.top - g_pip_rc.top);
+	if (g_pip_rc.bottom > sh) OffsetRect(&g_pip_rc, 0, sh - g_pip_rc.bottom);
+	(void)hgt;
+	pip_place(&g_pip_rc);
+}
+
+/* touches on the small window: drag to move, tap = pause, double tap = full screen, × = close */
+static int pip_mouse(HWND h, UINT m, LPARAM l)
+{
+	POINT pt;
+	pt.x = (short)LOWORD(l);
+	pt.y = (short)HIWORD(l);
+	if (m == WM_LBUTTONDOWN) {
+		RECT cr;
+		GetClientRect(h, &cr);
+		if (!g_pip_hidden && pt.x >= cr.right - 22 && pt.y < 22) { PostMessageW(h, WM_CLOSE, 0, 0); return 1; }
+		ClientToScreen(h, &pt);
+		g_pip_down = 1;
+		g_pip_moved = 0;
+		g_pip_sx = pt.x; g_pip_sy = pt.y;
+		{
+			RECT wr;
+			GetWindowRect(h, &wr);
+			g_pip_dx = pt.x - wr.left;
+			g_pip_dy = pt.y - wr.top;
+		}
+		SetCapture(h);
+		return 1;
+	}
+	if (m == WM_MOUSEMOVE) {
+		if (!g_pip_down || g_pip_hidden) return 1;
+		ClientToScreen(h, &pt);
+		if (!g_pip_moved && abs(pt.x - g_pip_sx) < 6 && abs(pt.y - g_pip_sy) < 6) return 1;
+		g_pip_moved = 1;
+		SetWindowPos(h, HWND_TOPMOST, pt.x - g_pip_dx, pt.y - g_pip_dy, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+		return 1;
+	}
+	if (m == WM_LBUTTONUP) {
+		if (!g_pip_down) return 1;
+		g_pip_down = 0;
+		ReleaseCapture();
+		if (g_pip_hidden) { pip_show(); return 1; }
+		if (g_pip_moved) { pip_drop(); return 1; }
+		/* tap: wait a moment to see if a second tap follows */
+		if (++g_pip_taps >= 2) { g_pip_taps = 0; KillTimer(h, TM_PIPTAP); pip_leave(); }
+		else SetTimer(h, TM_PIPTAP, 300, NULL);
+		return 1;
+	}
+	return 0;
+}
+
 static LRESULT CALLBACK play_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
+	if (g_pip && (m == WM_LBUTTONDOWN || m == WM_MOUSEMOVE || m == WM_LBUTTONUP) && pip_mouse(h, m, l)) return 0;
+	if (m == WM_TIMER && w == TM_PIPTAP) {
+		KillTimer(h, TM_PIPTAP);
+		if (g_pip_taps == 1 && g_player) player_toggle_pause(g_player);
+		g_pip_taps = 0;
+		return 0;
+	}
 	switch (m) {
 	case WM_ERASEBKGND:
 		return 1;
@@ -1640,11 +1825,14 @@ static LRESULT CALLBACK play_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 		if (g_player) player_resize(g_player);
 		return 0;
 	case WM_ACTIVATE:
-		if (LOWORD(w) != WA_INACTIVE) fullscreen(h, 1);
+		if (LOWORD(w) != WA_INACTIVE && !g_pip) fullscreen(h, 1);
 		break;
 	case WM_LBUTTONDOWN:
-		if (g_player && player_tap(g_player, (short)LOWORD(l), (short)HIWORD(l)) == TAP_BACK)
-			PostMessageW(h, WM_CLOSE, 0, 0);
+		if (g_player) {
+			int t = player_tap(g_player, (short)LOWORD(l), (short)HIWORD(l));
+			if (t == TAP_BACK) PostMessageW(h, WM_CLOSE, 0, 0);
+			else if (t == TAP_PIP) pip_enter();
+		}
 		return 0;
 	case WM_MOUSEMOVE:
 		if (g_player && (w & MK_LBUTTON)) player_drag(g_player, (short)LOWORD(l), (short)HIWORD(l), 0);
@@ -1654,7 +1842,7 @@ static LRESULT CALLBACK play_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 		return 0;
 	case WM_KEYDOWN:
 		/* soft keys (F1/F2) switch the picture fit; Back/Esc returns to the list */
-		if (w == VK_ESCAPE || w == VK_BACK) { PostMessageW(h, WM_CLOSE, 0, 0); return 0; }
+		if (w == VK_ESCAPE || w == VK_BACK) { if (g_pip) pip_leave(); else PostMessageW(h, WM_CLOSE, 0, 0); return 0; }
 		if (g_player) player_key(g_player, (int)w);
 		return 0;
 	case WM_TIMER:
@@ -1668,6 +1856,7 @@ static LRESULT CALLBACK play_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 			j->quality = g_quality;
 			j->first_client = ++g_play_retry;
 			if (pos > 10000) resume_set(g_play_id, pos, player_duration(g_player));
+			g_pip_again = g_pip;
 			close_player();
 			g_opening = 1;
 			status_set("영상이 안 불러와져서 다시 연결하는 중...");
