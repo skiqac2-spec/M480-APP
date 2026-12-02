@@ -1047,7 +1047,7 @@ int http_request(const char *url, const char *method, const char *body, int body
 			memset(&tmp, 0, sizeof tmp);
 			ok = do_one(cur, meth, body, bodylen, ctype, ref, &tmp, ctl, maxbytes, &loc);
 		}
-		if (ok && loc && tmp.status >= 300 && tmp.status < 400 && tmp.status != 304) {
+		if (ok && loc && tmp.status >= 300 && tmp.status < 400 && tmp.status != 304 && !(ctl && ctl->no_redirect)) {
 			char *next = url_resolve(cur, loc);
 			free(loc);
 			if (tmp.status == 303 || ((tmp.status == 301 || tmp.status == 302) && strcmp(meth, "GET"))) {

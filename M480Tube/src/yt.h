@@ -10,6 +10,7 @@ typedef struct {
 	long pub;        /* publish time (unix), 0 unknown - subscription feed */
 	int ord;         /* position as loaded (for 'default' sort) */
 	int live;        /* live now or scheduled (subscription feed leaves these out) */
+	int shorts;      /* 0 not known yet, 1 regular video, 2 Shorts */
 	char *title;     /* UTF-8 */
 	char *channel;
 	char *length;    /* "12:34" or NULL */
@@ -58,8 +59,10 @@ int  yt_search(const char *query, const char *cont, YtList *out, NetCtl *ctl);
 void yt_list_free(YtList *l);
 
 /* channel "Videos" tab (cont = NULL for the first page); *name gets the channel title */
-/* tab: 0 videos, 1 past live streams (live-now / upcoming left out) */
+/* tab: 0 videos, 1 past live streams (live-now / upcoming left out), 2 Shorts */
 int  yt_channel(const char *chid, const char *cont, int tab, YtList *out, char **name, NetCtl *ctl);
+/* tab 2 = Shorts. yt_is_shorts: 2 Shorts, 1 regular, 0 could not tell */
+int  yt_is_shorts(const char *id, NetCtl *ctl);
 /* latest ~15 uploads of a channel from its public RSS feed (with publish times) */
 int  yt_rss(const char *chid, YtList *out, char **name, NetCtl *ctl);
 int  yt_parse_channel(const char *body, int len, YtList *out, char **name);

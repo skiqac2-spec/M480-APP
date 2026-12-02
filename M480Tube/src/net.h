@@ -30,6 +30,7 @@ typedef struct {
 	void *ctx;
 	const char *ua;    /* per-request User-Agent (NULL = global) */
 	const char *hdrs;  /* extra request header lines, each ending in \r\n */
+	int no_redirect;   /* return 3xx responses as they are */
 } NetCtl;
 
 void net_init(void);

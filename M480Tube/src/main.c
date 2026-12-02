@@ -22,7 +22,7 @@
 
 #define APPNAME   L"M480Tube"
 #define PLAYCLASS L"M480TubePlayer"
-#define VERSION   "3.9"
+#define VERSION   "4.0"
 
 unsigned short *thumb_decode(const unsigned char *data, int len, int tw, int th);
 
@@ -33,6 +33,7 @@ unsigned short *thumb_decode(const unsigned char *data, int len, int tw, int th)
 #define WM_APP_PROGRESS (WM_APP + 5)
 #define WM_APP_PART     (WM_APP + 6)
 #define WM_APP_IME      (WM_APP + 7)
+#define WM_APP_SHORTS   (WM_APP + 8)
 
 #define ID_EDIT 100
 #define TM_PLAYER 1
@@ -84,7 +85,10 @@ typedef struct {
 	char *title;           /* channel name */
 	int scroll;
 	int busy, busy_more;
-	int ctab;              /* channel page: 0 videos, 1 past live streams */
+	int ctab;              /* channel page: 0 videos, 1 Shorts, 2 past live streams */
+	int filt;              /* search / subscriptions: 0 all, 1 regular videos, 2 Shorts */
+	int auto_more;         /* pages fetched by themselves to fill a filtered list */
+	YtList hid;            /* items the filter hides right now */
 	int sort;              /* 0 default, 1 newest, 2 oldest, 3 longest, 4 shortest, 5 most viewed */
 	int ord_next;
 	char msg[300];         /* shown when the list is empty */
@@ -94,6 +98,10 @@ static View g_vsearch, g_vsubs, g_vhist, g_vmgr;
 static int g_mgr;          /* subscription manager open */
 static void apply_sort(View *v);
 static void number_items(View *v, int from);
+static void view_unfilter(View *v);
+static void view_refilter(View *v);
+static void maybe_load_more(void);
+static void set_filter(View *v, int f);
 static void mgr_close(void);
 static void mgr_build(void);
 static void mgr_open(void);
@@ -176,6 +184,8 @@ static View *view_by_uid(int uid)
 static void view_clear(View *v)
 {
 	yt_list_free(&v->list);
+	yt_list_free(&v->hid);
+	v->auto_more = 0;
 	free(v->query); v->query = NULL;
 	v->scroll = 0;
 	v->msg[0] = 0;
@@ -637,13 +647,21 @@ static View *cur(void);
 static void ime_clear(void);
 static void ime_restore(WCHAR *w);
 static void ime_paint(HDC dc, int w);
-/* channel pages have a second row: [동영상] [지난 라이브] [정렬] */
-static int content_top(void) { return g_topbar + g_tabbar + (cur()->kind == V_CHANNEL ? g_tabbar : 0); }
-static void chan_tab_rects(int w, RECT *vid, RECT *live, RECT *sortr)
+static int has_subrow(View *v) { return v->kind == V_CHANNEL || v->kind == V_SEARCH || v->kind == V_SUBS; }
+static int content_top(void) { return g_topbar + g_tabbar + (has_subrow(cur()) ? g_tabbar : 0); }
+/* second tab row: channel [동영상][쇼츠][지난 라이브], search / subscriptions [전체][일반][쇼츠]; [정렬] on the right */
+static void sub_rects(int w, RECT r3[3], RECT *sortr)
 {
 	int y0 = g_topbar + g_tabbar, y1 = y0 + g_tabbar;
-	SetRect(vid, 0, y0, 70, y1);
-	SetRect(live, 70, y0, 160, y1);
+	if (cur()->kind == V_CHANNEL) {
+		SetRect(&r3[0], 0, y0, 62, y1);
+		SetRect(&r3[1], 62, y0, 112, y1);
+		SetRect(&r3[2], 112, y0, 198, y1);
+	} else {
+		SetRect(&r3[0], 0, y0, 52, y1);
+		SetRect(&r3[1], 52, y0, 104, y1);
+		SetRect(&r3[2], 104, y0, 156, y1);
+	}
 	SetRect(sortr, w - 56, y0, w, y1);
 }
 static int client_w(void) { RECT r; GetClientRect(g_hwnd, &r); return r.right; }
@@ -782,6 +800,42 @@ static void number_items(View *v, int from)
 {
 	int i;
 	for (i = from; i < v->list.n; i++) v->list.items[i].ord = v->ord_next++;
+}
+
+/* ---------------- regular / Shorts filter ---------------- */
+static int filt_ok(View *v, const YtItem *it)
+{
+	if (!v->filt) return 1;
+	return v->filt == 2 ? it->shorts == 2 : it->shorts != 2;   /* not yet known counts as regular */
+}
+
+/* hidden items back into the list, in order (call with g_lcs held) */
+static void view_unfilter(View *v)
+{
+	int i, s;
+	if (!v->hid.n) return;
+	v->list.items = (YtItem *)realloc(v->list.items, (v->list.n + v->hid.n + 1) * sizeof(YtItem));
+	for (i = 0; i < v->hid.n; i++) v->list.items[v->list.n++] = v->hid.items[i];
+	v->hid.n = 0;
+	s = v->sort;
+	v->sort = 0;
+	apply_sort(v);       /* default order (subscriptions: newest first) */
+	v->sort = s;
+	if (s) apply_sort(v);
+}
+
+/* move what the filter hides out of the list (call with g_lcs held) */
+static void view_refilter(View *v)
+{
+	int i, k = 0;
+	if (!v->filt) return;
+	for (i = 0; i < v->list.n; i++) {
+		YtItem *it = &v->list.items[i];
+		if (filt_ok(v, it)) { if (k != i) v->list.items[k] = *it; k++; continue; }
+		v->hid.items = (YtItem *)realloc(v->hid.items, (v->hid.n + 1) * sizeof(YtItem));
+		v->hid.items[v->hid.n++] = *it;
+	}
+	v->list.n = k;
 }
 
 static const char *sort_name(int s)
@@ -1090,10 +1144,10 @@ static void load_channel(View *v, int more)
 	j->uid = v->uid;
 	j->more = more;
 	j->chid = xstrdup(v->chid);
-	j->tab = v->ctab;
+	j->tab = v->ctab == 1 ? 2 : v->ctab == 2 ? 1 : 0;   /* yt_channel: 1 streams, 2 Shorts */
 	j->cont = more ? xstrdup(v->list.cont) : NULL;
 	if (more) v->busy_more = 1; else v->busy = 1;
-	status_set(more ? "더 불러오는 중..." : v->ctab ? "지난 라이브를 불러오는 중..." : "채널 영상을 불러오는 중...");
+	status_set(more ? "더 불러오는 중..." : v->ctab == 2 ? "지난 라이브를 불러오는 중..." : v->ctab == 1 ? "쇼츠를 불러오는 중..." : "채널 영상을 불러오는 중...");
 	if (!job_start(j)) { v->busy = v->busy_more = 0; job_free(j); }
 	InvalidateRect(g_hwnd, NULL, FALSE);
 }
@@ -1157,8 +1211,9 @@ static void feed_save(void)
 	f = _wfopen(p, L"wb");
 	if (!f) return;
 	EnterCriticalSection(&g_lcs);
-	for (i = 0; i < g_vsubs.list.n; i++) {
-		YtItem *it = &g_vsubs.list.items[i];
+	for (i = 0; i < g_vsubs.list.n + g_vsubs.hid.n; i++) {
+		YtItem *it = i < g_vsubs.list.n ? &g_vsubs.list.items[i] : &g_vsubs.hid.items[i - g_vsubs.list.n];
+		char sh[4];
 		fprintf(f, "%ld\t", it->pub);
 		hist_field(f, it->id);
 		hist_field(f, it->chid);
@@ -1166,6 +1221,8 @@ static void feed_save(void)
 		hist_field(f, it->channel);
 		hist_field(f, it->length);
 		hist_field(f, it->meta);
+		sh[0] = (char)('0' + it->shorts); sh[1] = 0;
+		hist_field(f, sh);
 		fputs("\r\n", f);
 	}
 	LeaveCriticalSection(&g_lcs);
@@ -1181,10 +1238,10 @@ static void feed_load(void)
 	f = _wfopen(p, L"rb");
 	if (!f) return;
 	while (fgets(line, sizeof line, f) && g_vsubs.list.n < FEED_MAX) {
-		char *fld[7], *s = line;
+		char *fld[8], *s = line;
 		int n = 0;
 		YtItem *it;
-		while (n < 7) {
+		while (n < 8) {
 			char *t = strchr(s, '\t');
 			if (!t) break;
 			*t = 0;
@@ -1208,6 +1265,7 @@ static void feed_load(void)
 		if (n > 4 && fld[4][0]) it->channel = xstrdup(fld[4]);
 		if (n > 5 && fld[5][0]) it->length = xstrdup(fld[5]);
 		if (n > 6 && fld[6][0]) it->meta = xstrdup(fld[6]);
+		if (n > 7 && fld[7][0] >= '0' && fld[7][0] <= '2') it->shorts = fld[7][0] - '0';
 	}
 	fclose(f);
 	number_items(&g_vsubs, 0);
@@ -1227,6 +1285,7 @@ static void on_feed_part(FeedPart *part)
 	if (si >= 0) g_subs[si].fetched = GetTickCount();
 	if (v && si >= 0 && g_subs[si].feed) {
 		EnterCriticalSection(&g_lcs);
+		view_unfilter(v);
 		v->list.items = (YtItem *)realloc(v->list.items, (v->list.n + part->items.n + 1) * sizeof(YtItem));
 		for (i = 0; i < part->items.n; i++) {
 			YtItem *it = &part->items.items[i];
@@ -1254,6 +1313,7 @@ static void on_feed_part(FeedPart *part)
 		if (v->list.n > 1) qsort(v->list.items, v->list.n, sizeof(YtItem), cmp_pub);
 		if (v->sort) apply_sort(v);
 		while (v->list.n > FEED_MAX) free_item(&v->list.items[--v->list.n]);
+		view_refilter(v);
 		v->msg[0] = 0;
 		LeaveCriticalSection(&g_lcs);
 		if (v == cur()) { clamp_scroll(); list_invalidate(); }
@@ -1266,6 +1326,7 @@ static void merge_results(View *v, YtList *res, int replace)
 {
 	int i, n0;
 	EnterCriticalSection(&g_lcs);
+	view_unfilter(v);
 	if (replace) yt_list_free(&v->list);
 	n0 = v->list.n;
 	v->list.items = (YtItem *)realloc(v->list.items, (v->list.n + res->n + 1) * sizeof(YtItem));
@@ -1287,6 +1348,7 @@ static void merge_results(View *v, YtList *res, int replace)
 	res->cont = NULL;
 	number_items(v, n0);
 	if (v->sort) apply_sort(v);
+	view_refilter(v);
 	LeaveCriticalSection(&g_lcs);
 }
 
@@ -1311,8 +1373,10 @@ static void on_job(Job *j)
 			merge_results(v, &j->res, j->type == J_SUBS);
 			v->msg[0] = 0;
 			if (j->type == J_SUBS) _snprintf(s, sizeof s, "구독 채널 %d개 · 영상 %d개%s%s", g_nsubs, v->list.n, j->err[0] ? " · " : "", j->err);
-			else _snprintf(s, sizeof s, (v->kind == V_CHANNEL && v->ctab) ? "지난 라이브 %d개" : "영상 %d개", v->list.n);
+			else _snprintf(s, sizeof s, (v->kind == V_CHANNEL && v->ctab == 2) ? "지난 라이브 %d개" : (v->kind == V_CHANNEL && v->ctab == 1) || v->filt == 2 ? "쇼츠 %d개" : "영상 %d개", v->list.n);
 			if (v == cur()) status_set(g_tune.notice[0] ? g_tune.notice : s);
+			/* filtered list still short: fetch a few more pages by itself */
+			if (v->filt && v == cur() && v->auto_more < 5 && v->list.cont) { v->auto_more++; clamp_scroll(); maybe_load_more(); }
 		}
 		if (v == cur()) { clamp_scroll(); InvalidateRect(g_hwnd, NULL, FALSE); }
 	}
@@ -1421,11 +1485,13 @@ static void toggle_sub(const char *chid, const char *name)
 		/* drop an unsubscribed channel's videos from the feed */
 		int i, k = 0;
 		EnterCriticalSection(&g_lcs);
+		view_unfilter(&g_vsubs);
 		for (i = 0; i < g_vsubs.list.n; i++) {
 			if (sub_index(g_vsubs.list.items[i].chid) < 0) free_item(&g_vsubs.list.items[i]);
 			else g_vsubs.list.items[k++] = g_vsubs.list.items[i];
 		}
 		g_vsubs.list.n = k;
+		view_refilter(&g_vsubs);
 		LeaveCriticalSection(&g_lcs);
 	}
 	g_subs_loaded_once = 0;   /* refresh the feed next time (only new channels are fetched) */
@@ -1900,11 +1966,12 @@ static void tab_buttons(int w, RECT *sortr, RECT *mgrr, RECT *refr)
 	SetRectEmpty(sortr); SetRectEmpty(mgrr); SetRectEmpty(refr);
 	if (cur()->kind == V_CHANNEL || cur()->kind == V_MGR) return;
 	if (g_tab == 1) {
-		bw = (w - left) / 3;
-		if (bw > 56) bw = 56;
+		bw = (w - left) / 2;
+		if (bw > 64) bw = 64;
 		SetRect(refr, w - bw, g_topbar, w, g_topbar + g_tabbar);
 		SetRect(mgrr, w - 2 * bw, g_topbar, w - bw, g_topbar + g_tabbar);
-		SetRect(sortr, w - 3 * bw, g_topbar, w - 2 * bw, g_topbar + g_tabbar);
+	} else if (g_tab == 0) {
+		/* search: sort is on the second row */
 	} else {
 		bw = w - left;
 		if (bw > 56) bw = 56;
@@ -1964,17 +2031,6 @@ static void paint_tabbar(HDC dc, int w)
 		fill(dc, c.left + 4, c.top + 3, c.right - 4, c.bottom - 4, subbed ? T->ph : T->barbtn);
 		SetTextColor(dc, subbed ? T->fg : RGB(255, 255, 255));
 		text_u8(dc, subbed ? "구독 중" : "구독", &c, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-		{
-			RECT vr, lr, sr;
-			chan_tab_rects(w, &vr, &lr, &sr);
-			fill(dc, 0, vr.top, w, vr.bottom, T->tabbg);
-			fill(dc, 0, vr.bottom - 1, w, vr.bottom, T->sep);
-			SelectObject(dc, g_fontb);
-			draw_tab(dc, &vr, "동영상", v->ctab == 0);
-			draw_tab(dc, &lr, "지난 라이브", v->ctab == 1);
-			SelectObject(dc, g_fonts);
-			draw_btn(dc, &sr, v->sort ? "정렬*" : "정렬", v->sort != 0);
-		}
 	} else {
 		SelectObject(dc, g_fontb);
 		RECT sr, mr, rr;
@@ -1983,13 +2039,25 @@ static void paint_tabbar(HDC dc, int w)
 		draw_tab(dc, &c, "구독", g_tab == 1);
 		tab_buttons(w, &sr, &mr, &rr);
 		SelectObject(dc, g_fonts);
-		draw_btn(dc, &sr, v->sort ? "정렬*" : "정렬", v->sort != 0);
+		if (!IsRectEmpty(&sr)) draw_btn(dc, &sr, v->sort ? "정렬*" : "정렬", v->sort != 0);
 		if (g_tab == 1) {
 			int narrow = rr.right - rr.left < 50;
 			draw_btn(dc, &mr, "관리", 0);
 			SetTextColor(dc, T->morefg);
 			text_u8(dc, v->busy ? (narrow ? "..." : "로딩 중") : (narrow ? "갱신" : "새로고침"), &rr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 		}
+	}
+	if (has_subrow(v)) {
+		static const char *chn[3] = { "동영상", "쇼츠", "지난 라이브" }, *fln[3] = { "전체", "일반", "쇼츠" };
+		RECT r3[3], sr;
+		int k, on = v->kind == V_CHANNEL ? v->ctab : v->filt;
+		sub_rects(w, r3, &sr);
+		fill(dc, 0, sr.top, w, sr.bottom, T->tabbg);
+		fill(dc, 0, sr.bottom - 1, w, sr.bottom, T->sep);
+		SelectObject(dc, g_fontb);
+		for (k = 0; k < 3; k++) draw_tab(dc, &r3[k], v->kind == V_CHANNEL ? chn[k] : fln[k], on == k);
+		SelectObject(dc, g_fonts);
+		draw_btn(dc, &sr, v->sort ? "정렬*" : "정렬", v->sort != 0);
 	}
 }
 
@@ -2482,6 +2550,95 @@ static void maybe_load_more(void)
 	else if (v->kind == V_CHANNEL) load_channel(v, 1);
 }
 
+/* ---------------- Shorts in the subscription feed ----------------
+   the feed doesn't say which uploads are Shorts: once a filter is picked on the
+   subscription tab, ask youtube.com/shorts/ID about each unknown video, newest
+   first, one at a time; the answers are kept in the feed file */
+static HANDLE g_shorts_ev;
+typedef struct { char id[16]; int res; } ShortsRes;
+
+static DWORD WINAPI shorts_thread(LPVOID arg)
+{
+	(void)arg;
+	while (!g_quit) {
+		char id[16];
+		int i, best = -1;
+		long bp = 0;
+		ShortsRes *r;
+		NetCtl ctl;
+		if (g_player_busy || !g_vsubs.filt) { WaitForSingleObject(g_shorts_ev, 2000); continue; }
+		id[0] = 0;
+		EnterCriticalSection(&g_lcs);
+		for (i = 0; i < g_vsubs.list.n + g_vsubs.hid.n; i++) {
+			YtItem *it = i < g_vsubs.list.n ? &g_vsubs.list.items[i] : &g_vsubs.hid.items[i - g_vsubs.list.n];
+			if (!it->shorts && (best < 0 || it->pub > bp)) { best = i; bp = it->pub; strcpy(id, it->id); }
+		}
+		LeaveCriticalSection(&g_lcs);
+		if (!id[0]) { WaitForSingleObject(g_shorts_ev, 5000); continue; }
+		memset(&ctl, 0, sizeof ctl);
+		r = (ShortsRes *)calloc(1, sizeof(ShortsRes));
+		strcpy(r->id, id);
+		r->res = yt_is_shorts(id, &ctl);
+		if (!r->res) { tube_log("shorts check failed for %s", id); r->res = 1; Sleep(3000); }
+		PostMessageW(g_hwnd, WM_APP_SHORTS, 0, (LPARAM)r);
+		Sleep(400);      /* gently: bursts trigger YouTube's bot check */
+	}
+	return 0;
+}
+
+static void on_shorts_res(ShortsRes *r)
+{
+	static int unsaved;
+	int i, left = 0;
+	EnterCriticalSection(&g_lcs);
+	for (i = 0; i < g_vsubs.list.n + g_vsubs.hid.n; i++) {
+		YtItem *it = i < g_vsubs.list.n ? &g_vsubs.list.items[i] : &g_vsubs.hid.items[i - g_vsubs.list.n];
+		if (!strcmp(it->id, r->id)) it->shorts = r->res;
+		if (!it->shorts) left++;
+	}
+	if (g_vsubs.filt) { view_unfilter(&g_vsubs); view_refilter(&g_vsubs); }
+	LeaveCriticalSection(&g_lcs);
+	if (++unsaved >= 15 || !left) { unsaved = 0; feed_save(); }
+	if (cur() == &g_vsubs) {
+		char s[120];
+		if (left) _snprintf(s, sizeof s, "쇼츠인지 확인하는 중... (남은 영상 %d개)", left);
+		else _snprintf(s, sizeof s, "%s %d개", g_vsubs.filt == 2 ? "쇼츠" : "일반 영상", g_vsubs.list.n);
+		s[sizeof s - 1] = 0;
+		status_set(s);
+		clamp_scroll();
+		list_invalidate();
+	}
+	free(r);
+}
+
+/* [전체] [일반] [쇼츠] on the search / subscription tabs */
+static void set_filter(View *v, int f)
+{
+	char s[120];
+	if (v->filt == f) { scroll_top(); return; }
+	EnterCriticalSection(&g_lcs);
+	view_unfilter(v);
+	v->filt = f;
+	view_refilter(v);
+	LeaveCriticalSection(&g_lcs);
+	v->auto_more = 0;
+	v->scroll = 0;
+	clamp_scroll();
+	if (v->kind == V_SUBS && f) {
+		int i, left = 0;
+		for (i = 0; i < v->list.n + v->hid.n; i++)
+			if (!(i < v->list.n ? v->list.items[i].shorts : v->hid.items[i - v->list.n].shorts)) left++;
+		if (left) {
+			_snprintf(s, sizeof s, "쇼츠인지 확인하는 중... (남은 영상 %d개)", left);
+			SetEvent(g_shorts_ev);
+		} else _snprintf(s, sizeof s, "%s %d개", f == 2 ? "쇼츠" : "일반 영상", v->list.n);
+	} else _snprintf(s, sizeof s, "%s %d개", f == 2 ? "쇼츠" : f == 1 ? "일반 영상" : "영상", v->list.n);
+	s[sizeof s - 1] = 0;
+	status_set(s);
+	if (f && v->kind == V_SEARCH && v->list.cont) { v->auto_more++; maybe_load_more(); }
+	InvalidateRect(g_hwnd, NULL, FALSE);
+}
+
 /* ---------------- subscription manager ---------------- */
 static int cmp_name(const void *a, const void *b)
 {
@@ -2530,12 +2687,14 @@ static void mgr_close(void)
 	EnterCriticalSection(&g_lcs);
 	yt_list_free(&g_vmgr.list);
 	/* drop videos of channels taken out of the feed */
+	view_unfilter(&g_vsubs);
 	for (i = 0; i < g_vsubs.list.n; i++) {
 		int si = sub_index(g_vsubs.list.items[i].chid);
 		if (si < 0 || !g_subs[si].feed) { free_item(&g_vsubs.list.items[i]); changed = 1; }
 		else g_vsubs.list.items[k++] = g_vsubs.list.items[i];
 	}
 	g_vsubs.list.n = k;
+	view_refilter(&g_vsubs);
 	LeaveCriticalSection(&g_lcs);
 	subs_save();
 	if (changed) {
@@ -2697,12 +2856,13 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 				else if (PtInRect(&c, pt)) mgr_set_all(1);
 				else if (PtInRect(&d, pt)) mgr_set_all(0);
 				else if (PtInRect(&b, pt)) scroll_top();
-			} else if (v->kind == V_CHANNEL && y >= g_topbar + g_tabbar) {
-				RECT vr, lr, sr;
-				chan_tab_rects(cr.right, &vr, &lr, &sr);
-				if (PtInRect(&vr, pt)) chan_set_tab(v, 0);
-				else if (PtInRect(&lr, pt)) chan_set_tab(v, 1);
-				else if (PtInRect(&sr, pt)) sort_menu(sr.right, sr.bottom);
+			} else if (has_subrow(v) && y >= g_topbar + g_tabbar) {
+				RECT r3[3], sr;
+				int k;
+				sub_rects(cr.right, r3, &sr);
+				for (k = 0; k < 3; k++)
+					if (PtInRect(&r3[k], pt)) { if (v->kind == V_CHANNEL) chan_set_tab(v, k); else set_filter(v, k); }
+				if (PtInRect(&sr, pt)) sort_menu(sr.right, sr.bottom);
 			} else if (v->kind == V_CHANNEL) {
 				if (PtInRect(&a, pt)) go_back();
 				else if (PtInRect(&c, pt)) toggle_sub(v->chid, v->title);
@@ -2952,6 +3112,9 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 	case WM_APP_IME:
 		ime_result((ImeRes *)l);
 		return 0;
+	case WM_APP_SHORTS:
+		on_shorts_res((ShortsRes *)l);
+		return 0;
 	case WM_APP_PART:
 		on_feed_part((FeedPart *)l);
 		return 0;
@@ -2984,8 +3147,10 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 		return 0;
 	case WM_DESTROY:
 		close_player();
+		feed_save();
 		g_quit = 1;
 		SetEvent(g_thumb_ev);
+		SetEvent(g_shorts_ev);
 		settings_save();
 		PostQuitMessage(0);
 		return 0;
@@ -3255,6 +3420,11 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, LPWSTR cmd, int show)
 	g_fonts = CreateFontIndirectW(&lf);
 
 	g_thumb_ev = CreateEventW(NULL, FALSE, FALSE, NULL);
+	g_shorts_ev = CreateEventW(NULL, FALSE, FALSE, NULL);
+	{
+		HANDLE th = CreateThread(NULL, 0x10000, shorts_thread, NULL, 0, NULL);
+		if (th) CloseHandle(th);
+	}
 	T = g_dark ? &g_darkt : &g_light;
 	g_editbr = CreateSolidBrush(T->editbg);
 

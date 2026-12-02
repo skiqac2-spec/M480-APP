@@ -34,6 +34,7 @@ static int g_apref[16], g_napref;
 static char g_hl[8], g_gl[8];
 static char g_channel_params[80] = "EgZ2aWRlb3PyBgQKAjoA";
 static char g_streams_params[80] = "EgdzdHJlYW1z8gYECgJ6AA%3D%3D";
+static char g_shorts_params[80] = "EgZzaG9ydHPyBgUKA5oBAA%3D%3D";
 static CRITICAL_SECTION g_ycs;
 static int g_ycs_init;
 YtTune g_tune;
@@ -158,6 +159,7 @@ static int apply_config(const char *text)
 			else if (!strcmp(k, "hl")) CPY(g_hl, v);
 			else if (!strcmp(k, "channel_params")) CPY(g_channel_params, v);
 			else if (!strcmp(k, "streams_params")) CPY(g_streams_params, v);
+			else if (!strcmp(k, "shorts_params")) CPY(g_shorts_params, v);
 			else if (!strcmp(k, "gl")) CPY(g_gl, v);
 			else if (!strcmp(k, "video240")) parse_ints(v, g_vpref[0], &g_nvpref[0], 16);
 			else if (!strcmp(k, "video144")) parse_ints(v, g_vpref[1], &g_nvpref[1], 16);
@@ -385,6 +387,10 @@ static void on_video_renderer(JNode *v, void *ctx)
 	if (!it) return;
 	it->title = runs_text(jget(v, "title"));
 	if (!it->title) it->title = runs_text(jget(v, "headline"));
+	{
+		const char *u = jpstr(v, "navigationEndpoint.commandMetadata.webCommandMetadata.url");
+		it->shorts = (u && !strncmp(u, "/shorts/", 8)) || jpath(v, "navigationEndpoint.reelWatchEndpoint") ? 2 : 1;
+	}
 	t = jget(v, "ownerText");
 	if (!t) t = jget(v, "longBylineText");
 	if (!t) t = jget(v, "shortBylineText");
@@ -430,6 +436,7 @@ static void on_lockup(JNode *v, void *ctx)
 	if (ct && !strstr(ct, "VIDEO")) return;
 	it = add_item(l, jpstr(v, "contentId"));
 	if (!it) return;
+	it->shorts = 1;
 	md = jpath(v, "metadata.lockupMetadataViewModel");
 	it->title = runs_text(jget(md, "title"));
 	if (!it->title) it->title = xstrdup("(제목 없음)");
@@ -498,6 +505,7 @@ static void on_shorts(JNode *v, void *ctx)
 	s = jpstr(v, "overlayMetadata.primaryText.content");
 	it->title = xstrdup(s ? s : "(쇼츠)");
 	it->length = xstrdup("쇼츠");
+	it->shorts = 2;
 	s = jpstr(v, "overlayMetadata.secondaryText.content");
 	if (s) it->meta = xstrdup(s);
 }
@@ -606,6 +614,7 @@ int yt_parse_channel(const char *body, int len, YtList *out, char **name)
 	jfind(json_root(d), "videoRenderer", on_video_renderer, out);
 	jfind(json_root(d), "gridVideoRenderer", on_video_renderer, out);
 	jfind(json_root(d), "lockupViewModel", on_lockup, out);
+	jfind(json_root(d), "shortsLockupViewModel", on_shorts, out);
 	jfind(json_root(d), "continuationCommand", on_cont, out);
 	json_free(d);
 	return 1;
@@ -636,7 +645,7 @@ int yt_channel(const char *chid, const char *cont, int tab, YtList *out, char **
 	else {
 		buf_adds(&body, ",\"browseId\":");
 		json_esc(&body, chid);
-		buf_addf(&body, ",\"params\":\"%s\"", tab == 1 ? g_streams_params : g_channel_params);
+		buf_addf(&body, ",\"params\":\"%s\"", tab == 2 ? g_shorts_params : tab == 1 ? g_streams_params : g_channel_params);
 	}
 	buf_adds(&body, "}");
 	ok = api_post(&c, url, body.p, body.len, &r, ctl, out->err, sizeof out->err);
@@ -654,8 +663,12 @@ int yt_channel(const char *chid, const char *cont, int tab, YtList *out, char **
 		}
 		out->n = k;
 	}
+	if (ok) {
+		int i;
+		for (i = n0; i < out->n; i++) if (!out->items[i].shorts) out->items[i].shorts = tab == 2 ? 2 : 1;
+	}
 	if (ok && out->n == n0 && !cont) {
-		strcpy(out->err, tab == 1 ? "지난 라이브 영상이 없습니다" : "이 채널에는 영상이 없습니다");
+		strcpy(out->err, tab == 1 ? "지난 라이브 영상이 없습니다" : tab == 2 ? "이 채널에는 쇼츠가 없습니다" : "이 채널에는 영상이 없습니다");
 		return 0;
 	}
 	return ok;
@@ -928,6 +941,27 @@ static char *add_param(char *url, const char *name, const char *val)
 	sprintf(r, "%s%c%s=%s", url, strchr(url, '?') ? '&' : '?', name, val);
 	free(url);
 	return r;
+}
+
+/* youtube.com/shorts/ID answers 200 for a Short and redirects (303) to /watch for anything else */
+int yt_is_shorts(const char *id, NetCtl *ctl)
+{
+	char url[80];
+	HttpResp r;
+	NetCtl c;
+	int res = 0;
+	memset(&c, 0, sizeof c);
+	if (ctl) c = *ctl;
+	c.no_redirect = 1;
+	_snprintf(url, sizeof url, "https://www.youtube.com/shorts/%s", id);
+	url[sizeof url - 1] = 0;
+	if (http_request(url, "HEAD", NULL, 0, NULL, NULL, &r, &c, 4096)) {
+		if (r.status == 200) res = 2;
+		else if (r.status >= 300 && r.status < 400) res = 1;
+		else if (r.status == 404) res = 1;
+	}
+	http_resp_free(&r);
+	return res;
 }
 
 int yt_streams(const char *id, int quality, YtStreams *out, NetCtl *ctl)
