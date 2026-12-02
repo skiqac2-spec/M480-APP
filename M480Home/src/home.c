@@ -38,7 +38,7 @@
 
 #define APP_CLASS L"M480HomeWnd"
 #define APP_TITLE L"M480 홈"
-#define APP_VER   L"2.1"
+#define APP_VER   L"2.2"
 
 #ifndef VK_OFF
 #define VK_OFF 0xDF
@@ -132,6 +132,8 @@ static int g_folderOpen = -1;  /* 열려 있는 폴더 (g_fav 번호) */
 static int g_namePick = -1;    /* 이름 고르는 폴더 (g_fav 번호) */
 static int g_addFolder;        /* 전체 앱 '넣기' 대상 폴더 번호 (0: 홈) */
 static int g_fscroll;          /* 폴더 안 목록 세로 위치 */
+static int g_fmax, g_fpage;    /* 폴더 안 목록: 최대 스크롤, 한 번에 넘길 양 */
+static int g_sbdrag;           /* 스크롤 단추 누르는 중: 1 ▲, 2 ▼ */
 static int g_modalHit0;        /* 맨 위 창(폴더·이름 고르기)의 첫 눌림 영역 번호 (-1: 없음) */
 static HWND g_editWnd;         /* 폴더 이름 직접 입력 칸 */
 static int g_scr = SCR_HOME;
@@ -155,7 +157,7 @@ static void go(int scr);
 
 /* 눌림 영역 */
 enum {
-    H_NONE, H_TILE, H_WBTN, H_DMODE, H_EMPTY, H_ADDTILE, H_FBG, H_FAPP, H_FADD, H_FNAME, H_FDEL, H_FCLOSE, H_NPRESET, H_NINPUT, H_NOK, H_NCANCEL, H_NBG, H_ECOLOR, H_EGLYPH, H_EALL, H_EAUTOALL, H_QWIFI, H_QBT, H_WDIM, H_WPRESET, H_WPIC, H_NAV_ALL, H_NAV_RUN, H_NAV_SET, H_BACK, H_ROW, H_CLOSE, H_CLOSEALL,
+    H_NONE, H_TILE, H_WBTN, H_DMODE, H_SBUP, H_SBDN, H_EMPTY, H_ADDTILE, H_FBG, H_FAPP, H_FADD, H_FNAME, H_FDEL, H_FCLOSE, H_NPRESET, H_NINPUT, H_NOK, H_NCANCEL, H_NBG, H_ECOLOR, H_EGLYPH, H_EALL, H_EAUTOALL, H_QWIFI, H_QBT, H_WDIM, H_WPRESET, H_WPIC, H_NAV_ALL, H_NAV_RUN, H_NAV_SET, H_BACK, H_ROW, H_CLOSE, H_CLOSEALL,
     H_VOLDN, H_VOLUP, H_OFF, H_OPT, H_MENU, H_MENU_BG, H_DOT, H_DONE
 };
 typedef struct { RECT r; int id, arg; } Hit;
@@ -1487,6 +1489,7 @@ static const short GEAR_PTS[][2] = { {90,46}, {96,15}, {144,15}, {150,46}, {151,
 static const short STAR_PTS[][2] = { {120,23}, {147,98}, {227,100}, {164,149}, {186,226}, {120,181}, {54,226}, {76,149}, {13,100}, {93,98} };
 
 static DWORD *g_bits;      /* 그리는 중인 화면 DIB (반투명용) */
+static int g_bufW, g_bufH; /* 그 DIB 크기 (목록을 좁게 그릴 때도 그대로) */
 
 /* 둥근 사각형을 반투명하게 칠함 (DIB에 직접) */
 static void ablend(int x, int y, int w, int h, int rad, COLORREF c, int a)
@@ -1496,10 +1499,10 @@ static void ablend(int x, int y, int w, int h, int rad, COLORREF c, int a)
     if (a >= 255 || !g_bits) { rrect(x, y, w, h, rad, c); return; }
     if (a <= 0) return;
     ia = 256 - a;
-    y0 = y < 0 ? 0 : y; y1 = y + h > H ? H : y + h;
-    x0 = x < 0 ? 0 : x; x1 = x + w > W ? W : x + w;
+    y0 = y < 0 ? 0 : y; y1 = y + h > g_bufH ? g_bufH : y + h;
+    x0 = x < 0 ? 0 : x; x1 = x + w > g_bufW ? g_bufW : x + w;
     for (yy = y0; yy < y1; yy++) {
-        DWORD *row = DIBROW(g_bits, W, H, yy);
+        DWORD *row = DIBROW(g_bits, g_bufW, g_bufH, yy);
         int dy = yy < y + rad ? y + rad - yy : (yy >= y + h - rad ? yy - (y + h - rad - 1) : 0);
         for (xx = x0; xx < x1; xx++) {
             int dx = xx < x + rad ? x + rad - xx : (xx >= x + w - rad ? xx - (x + w - rad - 1) : 0);
@@ -3225,6 +3228,53 @@ static void paint_edit(void)
     paint_title(a ? a->name : L"모든 앱 블럭 색", NULL);
 }
 
+/* ---- 스크롤 단추 (▲▼): 오른쪽 아래, 반투명. right = 단추 오른쪽 끝, top~bottom 안에 ---- */
+#define SB_BS S(38)
+static void sb_arrow(int cx, int cy, int up, COLORREF c)
+{
+    POINT p[3];
+    int s = SB_BS / 5;
+    p[0].x = cx - s - S(2); p[0].y = up ? cy + s / 2 + S(1) : cy - s / 2 - S(1);
+    p[1].x = cx + s + S(2); p[1].y = p[0].y;
+    p[2].x = cx;            p[2].y = up ? cy - s : cy + s;
+    poly(p, 3, c);
+}
+static void sb_buttons(int right, int top, int bottom, int canUp, int canDn)
+{
+    int x = right - SB_BS, yd = bottom - SB_BS, yu = yd - SB_BS - S(8), r = SB_BS / 2;
+    if (yu < top) return;                       /* 자리가 모자라면 안 그림 */
+    ablend(x, yu, SB_BS, SB_BS, r, g_sbdrag == 1 ? C_PRESS : RGB(20, 20, 24), g_sbdrag == 1 ? 230 : 150);
+    frame(x, yu, SB_BS, SB_BS, r, 1, RGB(120, 120, 130));
+    sb_arrow(x + r, yu + r, 1, canUp ? C_TEXT : RGB(90, 90, 98));
+    ablend(x, yd, SB_BS, SB_BS, r, g_sbdrag == 2 ? C_PRESS : RGB(20, 20, 24), g_sbdrag == 2 ? 230 : 150);
+    frame(x, yd, SB_BS, SB_BS, r, 1, RGB(120, 120, 130));
+    sb_arrow(x + r, yd + r, 0, canDn ? C_TEXT : RGB(90, 90, 98));
+    hit_add(x - S(6), yu - S(4), SB_BS + S(12), SB_BS + S(6), H_SBUP, 0);
+    hit_add(x - S(6), yd - S(2), SB_BS + S(12), SB_BS + S(6), H_SBDN, 0);
+}
+/* 목록 화면에서: 내용이 화면보다 길 때만 */
+static void sb_list_buttons(void)
+{
+    int vis = H - NAV_H - LIST_TOP, mx = g_contentH[g_scr] - vis;
+    if (g_scr == SCR_HOME || mx <= 0) return;
+    sb_buttons(W - S(8), LIST_TOP + S(4), H - NAV_H - S(8), g_scroll[g_scr] > 0, g_scroll[g_scr] < mx);
+}
+/* 한 번 누를 때 한 화면만큼 (조금 겹치게) */
+static void sb_step(int dir)
+{
+    if (g_scr == SCR_HOME && g_folderOpen >= 0) {
+        g_fscroll += dir * (g_fpage > 0 ? g_fpage : S(64));
+        if (g_fscroll > g_fmax) g_fscroll = g_fmax;
+        if (g_fscroll < 0) g_fscroll = 0;
+    } else {
+        int vis = H - NAV_H - LIST_TOP, step = vis - ROW_H;
+        if (step < ROW_H) step = ROW_H;
+        g_scroll[g_scr] += dir * step;
+        clamp_scroll(g_scr);
+    }
+    redraw();
+}
+
 /* ---- 열린 폴더 ---- */
 #define FCOLS 3
 static void paint_folder(void)
@@ -3251,10 +3301,10 @@ static void paint_folder(void)
     gy = y0 + S(44);
     bw = S(36);
     gh = h - S(44) - bw - S(14);
-    cw = (w - S(12)) / FCOLS;
     rows = (n + FCOLS - 1) / FCOLS;
     vis = rows * ch - gh;
     if (vis < 0) vis = 0;
+    cw = (w - S(12) - (vis > 0 ? S(44) : 0)) / FCOLS;   /* 스크롤 단추 자리 비움 */
     if (g_fscroll > vis) g_fscroll = vis;
     if (g_fscroll < 0) g_fscroll = 0;
     {
@@ -3279,9 +3329,11 @@ static void paint_folder(void)
         text(fSmall, C_SUB, x0, gy + S(44), w, S(20), L"'앱 넣기'를 누르거나 홈에서 앱을 끌어 놓기", 1);
     }
     SelectClipRgn(g_dc, NULL);
-    if (vis > 0) {   /* 스크롤 표시 */
+    g_fmax = vis; g_fpage = gh - ch / 2 > ch ? (gh / ch) * ch : ch;
+    if (vis > 0) {   /* 스크롤 표시 + ▲▼ 단추 */
         int th = gh * gh / (rows * ch), ty = gy + (gh - th) * g_fscroll / vis;
         rrect(x0 + w - S(5), ty, S(3), th, S(1), C_DIM);
+        sb_buttons(x0 + w - S(8), gy + S(2), gy + gh - S(2), g_fscroll > 0, g_fscroll < vis);
     }
     /* 아래 단추 */
     by = y0 + h - bw - S(8);
@@ -3429,8 +3481,10 @@ static void paint_all(HDC hdc)
 {
     HDC mdc = CreateCompatibleDC(hdc);
     HBITMAP bm = NULL, ob;
+    int fullW = W, strip = 0;
     g_bits = new_dib(W, H, &bm);
     if (!bm) { bm = CreateCompatibleBitmap(hdc, W, H); g_bits = NULL; }
+    g_bufW = W; g_bufH = H;
     ob = (HBITMAP)SelectObject(mdc, bm);
     g_dc = mdc;
     g_hitN = 0;
@@ -3443,6 +3497,9 @@ static void paint_all(HDC hdc)
         SelectObject(wdc, ow);
         DeleteDC(wdc);
     }
+    /* 목록이 화면보다 길면 오른쪽에 스크롤 단추 자리를 비워 두고 좁게 그림 */
+    if (g_scr != SCR_HOME && g_contentH[g_scr] > H - NAV_H - LIST_TOP) strip = S(48);
+    W = fullW - strip;
     switch (g_scr) {
     case SCR_HOME: paint_header(); paint_home(); break;
     case SCR_ALL:  paint_all_apps(); break;
@@ -3452,7 +3509,11 @@ static void paint_all(HDC hdc)
     case SCR_EDIT: paint_edit(); break;
     case SCR_DATA: paint_datause(); break;
     }
+    W = fullW;
+    if (strip) fill(W - strip, S(44) - 1, strip, 1, C_SEP);
+    if ((g_scr != SCR_HOME && g_contentH[g_scr] > H - NAV_H - LIST_TOP) != (strip > 0)) redraw();   /* 길이가 바뀌었으면 한 번 더 */
     g_modalHit0 = -1;
+    if (!g_menu.on && g_namePick < 0) sb_list_buttons();
     if (g_scr == SCR_HOME && g_folderOpen >= 0) paint_folder();
     if (g_namePick >= 0) paint_namepick();
     paint_toast();
@@ -3922,6 +3983,12 @@ static void on_down(int x, int y)
     t_hit = hit_test(x, y);
     g_keyMode = 0;
     SetCapture(g_hwnd);
+    if (t_hit >= 0 && (g_hit[t_hit].id == H_SBUP || g_hit[t_hit].id == H_SBDN)) {
+        g_sbdrag = g_hit[t_hit].id == H_SBUP ? 1 : 2;
+        sb_step(g_sbdrag == 1 ? -1 : 1);
+        SetTimer(g_hwnd, 12, 450, NULL);         /* 누르고 있으면 계속 */
+        return;
+    }
     if (t_hit >= 0) {
         int id = g_hit[t_hit].id;
         if (id == H_TILE || id == H_ROW || id == H_QWIFI || id == H_QBT || id == H_ADDTILE || id == H_FAPP) SetTimer(g_hwnd, 3, 550, NULL);
@@ -4002,6 +4069,7 @@ static void on_move(int x, int y)
     int dx, dy;
     DWORD now;
     if (!t_down) return;
+    if (g_sbdrag) return;
     if (g_lift >= 0) {                     /* 들어 올린 아이콘 끌기 */
         int mx = x - g_liftX, my = y - g_liftY;
         if (!g_dragging && (mx > S(8) || mx < -S(8) || my > S(8) || my < -S(8))) g_dragging = 1;
@@ -4046,6 +4114,14 @@ static void on_up(int x, int y)
     int h = t_hit;
     (void)x; (void)y;
     if (!t_down) return;
+    if (g_sbdrag) {
+        g_sbdrag = 0;
+        KillTimer(g_hwnd, 12);
+        ReleaseCapture();
+        t_down = 0; t_hit = -1;
+        redraw();
+        return;
+    }
     KillTimer(g_hwnd, 3);
     KillTimer(g_hwnd, 6);
     ReleaseCapture();
@@ -4144,8 +4220,9 @@ static void list_ensure(int row, int rowTop, int rowH)
 static int on_key(WPARAM k)
 {
     int cols, rows, n;
-    if (k == VK_F1) { go(g_scr == SCR_ALL ? SCR_HOME : SCR_ALL); return 1; }
-    if (k == VK_F2) { go(g_scr == SCR_SET ? SCR_HOME : SCR_SET); return 1; }
+    if (k == VK_F1 || k == VK_F2 || k == VK_F3 || k == VK_F4) return 1;   /* 소프트키·통화·종료는 손 뗄 때 (WM_KEYUP) */
+    if (k == VK_F6 || k == 0xAF) { set_volume(g_vol + 1); { wchar_t m[24]; _snwprintf(m, 24, L"소리 %d", g_vol); toast(m); } return 1; }
+    if (k == VK_F7 || k == 0xAE) { set_volume(g_vol - 1); { wchar_t m[24]; _snwprintf(m, 24, L"소리 %d", g_vol); toast(m); } return 1; }
     if (k == VK_ESCAPE || k == VK_BACK) {
         if (g_menu.on) { g_menu.on = 0; redraw(); return 1; }
         if (g_editWnd) { name_input_end(0); g_namePick = -1; return 1; }
@@ -4246,21 +4323,32 @@ static void watch_today(void)
 #endif
 typedef BOOL (WINAPI *PFN_Unreg1)(UINT, UINT);
 static int g_softOn;
+typedef BOOL (WINAPI *PFN_AllKeys)(BOOL);
+static DWORD g_softT;       /* 마지막 소프트키 동작 (한 번 누름이 두 번 들어오는 것 막기) */
 static void softkeys_grab(int on)
 {
 #ifndef PREVIEW_W
+    /* M480에서 되는 방법 (심연의 미궁·M480Web과 같음): AllKeys(TRUE) 동안 소프트키가 그냥 VK_F1/VK_F2로 옴.
+       핫키는 AllKeys가 없는 ROM을 위한 예비. 앞에 나올 때마다 다시 걸어 둠 */
     static PFN_Unreg1 unreg;
-    static int looked;
+    static PFN_AllKeys allkeys;
+    static int looked, akOn;
     if (!looked) {
         HMODULE m = LoadLibraryW(L"coredll.dll");
         looked = 1;
-        if (m) unreg = (PFN_Unreg1)GetProcAddressW(m, L"UnregisterFunc1");
+        if (m) {
+            unreg = (PFN_Unreg1)GetProcAddressW(m, L"UnregisterFunc1");
+            allkeys = (PFN_AllKeys)GetProcAddressW(m, L"AllKeys");
+        }
     }
-    if (on && !g_softOn) {
+    if (allkeys && (on || akOn)) { allkeys(on ? TRUE : FALSE); akOn = on; }
+    if (on) {
+        if (g_softOn) { UnregisterHotKey(g_hwnd, HK_SOFT1); UnregisterHotKey(g_hwnd, HK_SOFT2); }
+        g_softOn = 0;
         if (unreg) { unreg(MOD_KEYUP, VK_F1); unreg(MOD_KEYUP, VK_F2); }
         if (RegisterHotKey(g_hwnd, HK_SOFT1, MOD_KEYUP, VK_F1)) g_softOn |= 1;
         if (RegisterHotKey(g_hwnd, HK_SOFT2, MOD_KEYUP, VK_F2)) g_softOn |= 2;
-    } else if (!on && g_softOn) {
+    } else if (g_softOn) {
         if (g_softOn & 1) UnregisterHotKey(g_hwnd, HK_SOFT1);
         if (g_softOn & 2) UnregisterHotKey(g_hwnd, HK_SOFT2);
         g_softOn = 0;
@@ -4268,6 +4356,18 @@ static void softkeys_grab(int on)
 #else
     (void)on;
 #endif
+}
+
+/* 소프트키 동작 (손을 뗄 때): 1 왼쪽 = 전체 앱, 2 오른쪽 = 설정 */
+static void soft_action(int which)
+{
+    DWORD now = GetTickCount();
+    if (now - g_softT < 300) return;
+    g_softT = now;
+    if (g_editWnd) return;
+    if (g_menu.on) g_menu.on = 0;
+    if (which == 1) go(g_scr == SCR_ALL ? SCR_HOME : SCR_ALL);
+    else go(g_scr == SCR_SET ? SCR_HOME : SCR_SET);
 }
 
 /* 화면 아래 가운데 키보드(가) 단추가 '실행 중' 단추를 가리지 않게: M480 홈이 앞에 있을 때만 숨김 */
@@ -4364,6 +4464,12 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (g_dragging && g_dx < S(18) && g_page > 0) { g_page--; g_hover = pos_from_xy(g_dx, g_dy); redraw(); }
             else if (g_dragging && g_dx > W - S(18) && g_page < home_pages() - 1) { g_page++; g_hover = pos_from_xy(g_dx, g_dy); redraw(); }
             else KillTimer(hwnd, 6);
+        } else if (wp == 12) {             /* 스크롤 단추를 누르고 있는 동안 */
+            if (g_sbdrag && t_down) { sb_step(g_sbdrag == 1 ? -1 : 1); SetTimer(hwnd, 12, 160, NULL); }
+            else KillTimer(hwnd, 12);
+        } else if (wp == 13) {
+            KillTimer(hwnd, 13);
+            if (GetForegroundWindow() == hwnd) softkeys_grab(1);
         } else if (wp == 9) {
             /* 깨어나고 3초 지남: 이제 천천히 다시 읽기 */
             KillTimer(hwnd, 9);
@@ -4409,6 +4515,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             quiet_nudge();
             sip_button(1);
             softkeys_grab(1);
+            SetTimer(hwnd, 13, 400, NULL);      /* 셸이 되돌려 놓는 경우가 있어 한 번 더 */
             SetTimer(hwnd, 8, 300, NULL);   /* 셸이 늦게 다시 띄우는 경우 한 번 더 */
             fit_window();
             read_status();
@@ -4426,10 +4533,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_HOTKEY:
         if (wp == HK_SOFT1 || wp == HK_SOFT2) {
             if (LOWORD(lp) & MOD_KEYUP) {
-                if (g_editWnd) return 0;
-                if (g_menu.on) g_menu.on = 0;
-                if (wp == HK_SOFT1) go(g_scr == SCR_ALL ? SCR_HOME : SCR_ALL);
-                else go(g_scr == SCR_SET ? SCR_HOME : SCR_SET);
+                soft_action(wp == HK_SOFT1 ? 1 : 2);
             }
             return 0;
         }
@@ -4446,6 +4550,19 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_KEYDOWN:
         quiet_nudge();
         if (on_key(wp)) return 0;
+        break;
+    case WM_KEYUP:
+        if (wp == VK_F1) { soft_action(1); return 0; }
+        if (wp == VK_F2) { soft_action(2); return 0; }
+        if (wp == VK_F4) {                 /* 종료 단추: 홈 첫 화면으로 */
+            if (g_editWnd) name_input_end(0);
+            g_menu.on = 0; g_namePick = -1;
+            go(SCR_HOME);
+            g_page = 0;
+            redraw();
+            return 0;
+        }
+        if (wp == VK_F3) return 0;         /* 통화 단추: 무시 */
         break;
     case WM_CLOSE:
         /* 런처는 닫지 않고 뒤로 보냄 (끝내기는 설정에서) */
