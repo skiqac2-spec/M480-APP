@@ -134,9 +134,9 @@ M480Music/M480Music.cab	96728	설치 파일 - 누르면 설치
 M480Music/M480Music.exe	161792	설치 없이 쓰는 실행 파일
 M480Music/README.txt	6121	사용 설명서
 @M480Tube	M480Tube 유튜브 뷰어 3.8	2026-11-30 데이터 사용량 기록
-M480Tube/M480Tube.cab	1313466	설치 파일 - 누르면 설치
-M480Tube/M480Tube.exe	2765312	설치 없이 쓰는 실행 파일
-M480Tube/README.txt	8035	사용 설명서
+M480Tube/M480Tube.cab	1316831	설치 파일 - 누르면 설치
+M480Tube/M480Tube.exe	2766336	설치 없이 쓰는 실행 파일
+M480Tube/README.txt	8597	사용 설명서
 @M480Nico	M480Nico 니코니코 동화 뷰어 0.1 테스트판	2026-11-28 검색·랭킹·재생
 M480Nico/M480Nico.cab	1302126	설치 파일 - 누르면 설치
 M480Nico/M480Nico.exe	2742272	설치 없이 쓰는 실행 파일
