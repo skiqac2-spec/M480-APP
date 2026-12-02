@@ -724,6 +724,7 @@ int yt_rss(const char *chid, YtList *out, char **name, NetCtl *ctl)
 	while ((p = strstr(p, "<entry>")) != NULL) {
 		const char *e = strstr(p, "</entry>");
 		char *vid, *title, *pub, *views = NULL;
+		int live = 0;
 		YtItem *it;
 		if (!e) break;
 		vid = xml_text(p, e, "yt:videoId", NULL);
@@ -731,7 +732,10 @@ int yt_rss(const char *chid, YtList *out, char **name, NetCtl *ctl)
 		pub = xml_text(p, e, "published", NULL);
 		{
 			const char *v = strstr(p, "views=\"");
-			if (v && v < e) { long n = atol(v + 7); views = (char *)malloc(40); sprintf(views, "\xEC\xA1\xB0\xED\x9A\x8C\xEC\x88\x98 %ld\xED\x9A\x8C", n); }
+			const char *lt = strstr(p, "_live.jpg");
+			if (v && v < e) { long n = atol(v + 7); views = (char *)malloc(40); sprintf(views, "\xEC\xA1\xB0\xED\x9A\x8C\xEC\x88\x98 %ld\xED\x9A\x8C", n); if (!n) live = 1; }
+			/* the feed shows 0 views for streams that are live now or still scheduled */
+			if (lt && lt < e) live = 1;
 		}
 		it = vid ? add_item(out, vid) : NULL;
 		if (it) {
@@ -740,6 +744,7 @@ int yt_rss(const char *chid, YtList *out, char **name, NetCtl *ctl)
 			strncpy(it->chid, chid, sizeof it->chid - 1);
 			if (name && *name) it->channel = xstrdup(*name);
 			it->pub = iso_time(pub);
+			it->live = live;
 			if (pub && strlen(pub) >= 10) {
 				char d[40];
 				_snprintf(d, sizeof d, "%.10s", pub);

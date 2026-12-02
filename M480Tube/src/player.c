@@ -435,7 +435,9 @@ struct Player {
 	volatile int state;
 	char msg[1100];
 	volatile int paused;
-	long resume_note;             /* >0: show 'resumed from' once playback starts */
+	long resume_note;
+	DWORD open_tick, prog_tick;   /* stall watchdog */
+	long prog_v, prog_a;             /* >0: show 'resumed from' once playback starts */
 	volatile int bg;              /* screen off: audio only, video decoding stopped */
 	DWORD idle_tick;
 	volatile LONG seek_gen;
@@ -1588,6 +1590,7 @@ Player *player_open(HWND hwnd, const YtStreams *s, int orientation, int show_sta
 	}
 	p->show_stats = show_stats;
 	p->state = PS_LOADING;
+	p->open_tick = p->prog_tick = GetTickCount();
 	p->ovl = 1;
 	p->ovl_tick = GetTickCount();
 	p->ftick = GetTickCount();
@@ -1622,6 +1625,23 @@ Player *player_open(HWND hwnd, const YtStreams *s, int orientation, int show_sta
 
 /* where playback is (ms) and how long the video is, for 'continue watching' */
 long player_position(Player *p) { return p ? clock_ms(p) : 0; }
+
+/* nothing arriving for a long time: links that won't load (the caller re-opens) */
+int player_stuck(Player *p)
+{
+	DWORD now = GetTickCount();
+	if (!p || p->paused || p->bg) { if (p) p->prog_tick = now; return 0; }
+	if (p->vs.hi != p->prog_v || p->as.hi != p->prog_a || p->state == PS_PLAYING || p->state == PS_ENDED) {
+		p->prog_v = p->vs.hi;
+		p->prog_a = p->as.hi;
+		p->prog_tick = now;
+		return 0;
+	}
+	if (p->state == PS_ERROR) return 1;          /* one more go with other links */
+	if (p->state == PS_LOADING) return now - p->prog_tick > 20000;
+	if (p->state == PS_BUFFERING) return now - p->prog_tick > 30000;
+	return 0;
+}
 long player_duration(Player *p) { return p ? p->dur_ms : 0; }
 int  player_state(Player *p) { return p ? p->state : PS_ERROR; }
 

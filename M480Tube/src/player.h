@@ -17,6 +17,7 @@ Player *player_open(HWND hwnd, const YtStreams *s, int orientation, int show_sta
 long    player_position(Player *p);         /* ms */
 long    player_duration(Player *p);         /* ms, 0 unknown */
 int     player_state(Player *p);
+int     player_stuck(Player *p);       /* 1: nothing has loaded for a long time */
 void    player_close(Player *p);
 void    player_paint(Player *p, HDC dc);       /* WM_PAINT */
 void    player_resize(Player *p);              /* WM_SIZE */

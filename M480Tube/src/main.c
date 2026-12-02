@@ -153,6 +153,7 @@ static int g_pressed = -1, g_pressed_ch;
 
 /* player */
 static Player *g_player;
+static volatile int g_player_busy;   /* a video is open: background loading waits */
 static volatile int g_opening;
 
 static View *cur(void)
@@ -906,6 +907,7 @@ static DWORD WINAPI thumb_thread(LPVOID arg)
 		char id[16];
 		int i, k = -1, tw, th;
 		DWORD newest = 0;
+		if (g_player_busy) { Sleep(300); continue; }   /* a video is playing: leave it the network */
 		EnterCriticalSection(&g_lcs);
 		/* most recently wanted first (= what is on screen now) */
 		for (i = 0; i < TMAX; i++)
@@ -990,6 +992,8 @@ static DWORD WINAPI feed_worker(LPVOID arg)
 		part->uid = j->uid;
 		strcpy(part->chid, j->subs[i].chid);
 		if (i >= FEED_WORKERS) Sleep(250);   /* spread requests: bursts trigger YouTube's bot check */
+		/* a video is playing: leave the network and the CPU to it */
+		while (g_player_busy && !g_quit) Sleep(300);
 		if (!yt_rss(j->subs[i].chid, &part->items, &nm, &ctl)) {
 			/* feed unavailable: fall back to the channel page (a few times only) */
 			yt_list_free(&part->items);
@@ -1192,6 +1196,8 @@ static void feed_load(void)
 			int si = sub_index(fld[2]);
 			if (si < 0 || !g_subs[si].feed) continue;   /* channel no longer subscribed / not in the feed */
 		}
+		/* saved by an older version: a live / scheduled stream (0 views) */
+		if (n > 6 && !strncmp(fld[6], "\xEC\xA1\xB0\xED\x9A\x8C\xEC\x88\x98 0\xED\x9A\x8C", 13)) continue;
 		g_vsubs.list.items = (YtItem *)realloc(g_vsubs.list.items, (g_vsubs.list.n + 1) * sizeof(YtItem));
 		it = &g_vsubs.list.items[g_vsubs.list.n++];
 		memset(it, 0, sizeof *it);
@@ -1225,6 +1231,16 @@ static void on_feed_part(FeedPart *part)
 		for (i = 0; i < part->items.n; i++) {
 			YtItem *it = &part->items.items[i];
 			for (k = 0; k < v->list.n; k++) if (!strcmp(v->list.items[k].id, it->id)) break;
+			if (it->live) {
+				/* live now / scheduled: not in the feed (comes back as a video once it is over) */
+				if (k < v->list.n) {
+					free_item(&v->list.items[k]);
+					memmove(&v->list.items[k], &v->list.items[k + 1], (v->list.n - k - 1) * sizeof(YtItem));
+					v->list.n--;
+				}
+				free_item(it);
+				continue;
+			}
 			if (k < v->list.n) {
 				/* already listed: refresh the view count / date text only */
 				if (it->meta) { free(v->list.items[k].meta); v->list.items[k].meta = it->meta; it->meta = NULL; }
@@ -1421,18 +1437,21 @@ static void toggle_sub(const char *chid, const char *name)
 typedef struct {
 	char id[16];
 	int quality;
-	int from_start;
+	int from_start, first_client;
 	YtStreams s;
 	int ok;
 	NetCtl ctl;
 } StreamJob;
 static char g_play_id[16];      /* video in the player, for the resume table */
+static int g_play_retry;        /* automatic re-opens of a stuck video */
+static int g_play_from_start;
 static DWORD g_resume_tick;
 
 static DWORD WINAPI streams_thread(LPVOID arg)
 {
 	StreamJob *j = (StreamJob *)arg;
-	j->ok = yt_streams(j->id, j->quality, &j->s, &j->ctl);
+	/* a retry starts with the next client: the first one gave links that would not load */
+	j->ok = yt_streams_from(j->id, j->quality, j->first_client, &j->s, &j->ctl);
 	PostMessageW(g_hwnd, WM_APP_STREAMS, 0, (LPARAM)j);
 	return 0;
 }
@@ -1455,6 +1474,7 @@ static void open_video_ex(int idx, int from_start)
 		hist_add(&copy);
 	}
 	g_opening = 1;
+	g_play_retry = 0;
 	status_set("재생 정보를 가져오는 중...");
 	th = CreateThread(NULL, 0x20000, streams_thread, j, THREAD_FLAGS, NULL);
 	if (th) CloseHandle(th);
@@ -1502,6 +1522,7 @@ static void on_streams(StreamJob *j)
 			strcpy(g_play_id, j->id);
 			g_resume_tick = GetTickCount();
 			g_player = player_open(h, &j->s, g_start_ori, g_stats, start);
+			g_player_busy = 1;
 			SetTimer(h, TM_PLAYER, 250, NULL);
 			SetForegroundWindow(h);
 			status_set("");
@@ -1526,6 +1547,7 @@ static void close_player(void)
 			settings_save();
 			player_close(g_player);
 			g_player = NULL;
+			g_player_busy = 0;
 		}
 		g_play_hwnd = NULL;
 		fullscreen(h, 0);
@@ -1570,6 +1592,23 @@ static LRESULT CALLBACK play_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 		if (g_player) player_key(g_player, (int)w);
 		return 0;
 	case WM_TIMER:
+		if (g_player && player_stuck(g_player) && g_play_retry < 2) {
+			/* nothing loads: open it again with fresh links from another client */
+			StreamJob *j = (StreamJob *)calloc(1, sizeof(StreamJob));
+			HANDLE th;
+			long pos = player_position(g_player);
+			tube_log("player stuck (state %d) - reopening, try %d", player_state(g_player), g_play_retry + 1);
+			strcpy(j->id, g_play_id);
+			j->quality = g_quality;
+			j->first_client = ++g_play_retry;
+			if (pos > 10000) resume_set(g_play_id, pos, player_duration(g_player));
+			close_player();
+			g_opening = 1;
+			status_set("영상이 안 불러와져서 다시 연결하는 중...");
+			th = CreateThread(NULL, 0x20000, streams_thread, j, THREAD_FLAGS, NULL);
+			if (th) CloseHandle(th); else { g_opening = 0; free(j); }
+			return 0;
+		}
 		if (g_player) {
 			player_tick(g_player);
 			/* note the position now and then, in case the phone dies mid-video */
