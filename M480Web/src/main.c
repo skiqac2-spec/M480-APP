@@ -31,6 +31,7 @@ int img_decode(const unsigned char *data, int len, int maxw, Img *im);
 #define TM_SBREP    9
 #define TM_TOAST    10
 #define TM_PROG     11
+#define TM_REGRAB   12
 
 #ifdef _WIN32_WCE
 #define THREAD_STACK 0x40000
@@ -40,6 +41,7 @@ int img_decode(const unsigned char *data, int len, int maxw, Img *im);
 #define THREAD_FLAGS 0
 #endif
 
+enum { M_FSZ0 = 960, M_FONTUP = 970, M_FONTDN, M_ZOOM };
 enum { M_FWD = 990, M_FBSET, M_NAMULITE, M_SUB_FONT, M_SUB_UA, M_SUB_SET, M_SUB_BACK };
 enum { M_HOME = 1000, M_RELOAD, M_ADDBM, M_BOOKMARKS, M_HISTORY, M_SIMPLE, M_IMAGES, M_INFO, M_COOKIES, M_EXIT,
        M_FONT0, M_FONT1, M_FONT2, M_FONT3, M_UA0, M_UA1, M_UA2, M_UA3, M_TOP, M_BOTTOM,
@@ -51,7 +53,9 @@ static const char *g_uas[4] = {
 	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
 	"Mozilla/4.0 (compatible; MSIE 6.0; Windows CE; IEMobile 8.12; MSIEMobile 6.0)"
 };
-static const int g_fontsz[4] = { 12, 14, 16, 19 };
+#define NFONTSZ 6
+static const int g_fontsz[NFONTSZ] = { 11, 12, 14, 16, 19, 22 };
+static const char *g_fontname[NFONTSZ] = { "아주 작게", "작게", "보통", "크게", "아주 크게", "최대" };
 
 /* ---------------- state ---------------- */
 static HINSTANCE g_inst;
@@ -71,7 +75,7 @@ static char g_tlsinfo[96];
 static char g_status[200];
 static int g_loading;
 static volatile LONG g_gen;
-static int g_set_font = 1, g_set_ua = 0;
+static int g_set_font = 2, g_set_ua = 0;
 static int g_autotr;   /* translate foreign pages automatically */
 static HBRUSH g_ctl_br;  /* edit-control background brush for dark mode */
 #define DEFAULT_REPO "https://raw.githubusercontent.com/skiqac2-spec/M480-APP/main/downloads/files.txt"
@@ -144,7 +148,8 @@ static void settings_load(void)
 	f = _wfopen(p, L"rb");
 	if (!f) return;
 	while (fgets(line, sizeof line, f)) {
-		if (!strncmp(line, "font=", 5)) g_set_font = atoi(line + 5) & 3;
+		if (!strncmp(line, "font=", 5)) g_set_font = (atoi(line + 5) & 3) + 1;          /* old 4-step setting */
+		else if (!strncmp(line, "fontsz=", 7)) { g_set_font = atoi(line + 7); if (g_set_font < 0 || g_set_font >= NFONTSZ) g_set_font = 2; }
 		else if (!strncmp(line, "images=", 7)) g_images_on = atoi(line + 7) ? 1 : 0;
 		else if (!strncmp(line, "ua=", 3)) g_set_ua = atoi(line + 3) & 3;
 		else if (!strncmp(line, "autotr=", 7)) g_autotr = atoi(line + 7) ? 1 : 0;
@@ -167,7 +172,7 @@ static void settings_save(void)
 	app_path(p, L"settings.ini");
 	f = _wfopen(p, L"wb");
 	if (!f) return;
-	fprintf(f, "font=%d\nimages=%d\nua=%d\nautotr=%d\ndark=%d\nnamulite=%d\nrepo=%s\ntoken=%s\n", g_set_font, g_images_on, g_set_ua, g_autotr, g_dark, g_namulite, g_repo, g_token);
+	fprintf(f, "fontsz=%d\nimages=%d\nua=%d\nautotr=%d\ndark=%d\nnamulite=%d\nrepo=%s\ntoken=%s\n", g_set_font, g_images_on, g_set_ua, g_autotr, g_dark, g_namulite, g_repo, g_token);
 	fclose(f);
 }
 
@@ -1802,8 +1807,13 @@ static void reset_form(int form)
 }
 
 /* inline edit field for text inputs */
+static int hw_key(UINT m, WPARAM vk);
 static LRESULT CALLBACK field_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
+	if ((m == WM_KEYDOWN || m == WM_KEYUP) && (w == VK_F1 || w == VK_F2 || w == VK_F3 || w == VK_F4)) {
+		if (m == WM_KEYUP) hw_key(m, w);
+		return 0;
+	}
 	if (m == WM_KEYDOWN && w == VK_RETURN && g_field_ctl >= 0 && g_doc && g_doc->ctls[g_field_ctl].type != CT_TEXTAREA) {
 		int ctl = g_field_ctl;
 		int form = g_doc->ctls[ctl].form;
@@ -2136,6 +2146,7 @@ typedef HANDLE (WINAPI *PImmAssoc)(HWND, HANDLE);
 typedef UINT (WINAPI *PImmGetVK)(HWND);
 static PImmGetVK g_immgetvk;
 static int g_softkey_on;
+static DWORD g_soft_t;   /* last soft-key action (debounce) */
 
 static void keys_init(void)
 {
@@ -2158,27 +2169,71 @@ static void keys_init(void)
 	if (a) { a(g_view, NULL); a(g_hwnd, NULL); }
 }
 
-/* right soft key (above the End key): take it over while M480Web is in front */
+/* Soft keys: while M480Web is in front the shell must not eat them.
+   AllKeys(TRUE) (as in the Abyss game, which works on the M480) makes the soft keys
+   arrive as plain VK_F1/VK_F2 key presses (and call/end as VK_F3/VK_F4).
+   Hot keys are kept as a fallback for ROMs without AllKeys. */
+typedef BOOL (WINAPI *PAllKeys)(BOOL);
+static int g_allkeys_on;
+#define HK_SOFT1 0xB001
 static void softkey_grab(int on)
 {
 #ifdef _WIN32_WCE
 	static PUnregisterFunc1 unreg;
+	static PAllKeys allkeys;
 	static int looked;
 	if (!looked) {
 		HMODULE m = LoadLibraryW(L"coredll.dll");
 		looked = 1;
-		if (m) unreg = (PUnregisterFunc1)GetProcAddressW(m, L"UnregisterFunc1");
+		if (m) {
+			unreg = (PUnregisterFunc1)GetProcAddressW(m, L"UnregisterFunc1");
+			allkeys = (PAllKeys)GetProcAddressW(m, L"AllKeys");
+		}
 	}
-	if (on && !g_softkey_on) {
-		if (unreg) unreg(MOD_KEYUP, VK_F2);
-		if (RegisterHotKey(g_hwnd, HK_SOFT2, MOD_KEYUP, VK_F2)) g_softkey_on = 1;
-	} else if (!on && g_softkey_on) {
+	if (allkeys) {
+		if (on || g_allkeys_on) allkeys(on ? TRUE : FALSE);   /* re-assert every time: the shell may reset it */
+		g_allkeys_on = on;
+	}
+	if (on) {
+		/* (re)register: another window may have taken them back */
+		if (g_softkey_on) { UnregisterHotKey(g_hwnd, HK_SOFT1); UnregisterHotKey(g_hwnd, HK_SOFT2); }
+		if (unreg) { unreg(MOD_KEYUP, VK_F1); unreg(MOD_KEYUP, VK_F2); }
+		g_softkey_on = 0;
+		if (RegisterHotKey(g_hwnd, HK_SOFT2, MOD_KEYUP, VK_F2)) g_softkey_on |= 2;
+		if (RegisterHotKey(g_hwnd, HK_SOFT1, MOD_KEYUP, VK_F1)) g_softkey_on |= 1;
+	} else if (g_softkey_on) {
+		UnregisterHotKey(g_hwnd, HK_SOFT1);
 		UnregisterHotKey(g_hwnd, HK_SOFT2);
 		g_softkey_on = 0;
 	}
 #else
 	(void)on;
 #endif
+}
+
+/* leave M480Web for the phone's home screen (End key while we hold all keys) */
+static void go_desktop(void)
+{
+	HWND d = FindWindowW(L"DesktopExplorerWindow", NULL);
+	softkey_grab(0);
+	if (d) SetForegroundWindow(d);
+	else ShowWindow(g_hwnd, SW_MINIMIZE);
+}
+
+/* hardware keys that work everywhere in M480Web (page, menu, address box, form fields).
+   Returns 1 if the key was used. Soft keys act on key-up. */
+static int hw_key(UINT m, WPARAM vk)
+{
+	if (vk == VK_F1 || vk == VK_F2 || vk == VK_F3 || vk == VK_F4) {
+		if (m == WM_KEYUP) {
+			if (vk == VK_F2) PostMessageW(g_hwnd, WM_COMMAND, M_SOFTMENU, 0);
+			else if (vk == VK_F1) PostMessageW(g_hwnd, WM_COMMAND, M_GOBACK, 0x50F7);
+			else if (vk == VK_F4) go_desktop();
+			/* VK_F3 (call key): ignored while browsing */
+		}
+		return 1;
+	}
+	return 0;
 }
 
 static WPARAM real_vk(HWND h, WPARAM w)
@@ -2399,11 +2454,12 @@ static LRESULT CALLBACK view_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 		}
 		break;
 	case WM_KEYUP:
-		if (real_vk(h, w) == VK_F2) { PostMessageW(g_hwnd, WM_COMMAND, M_SOFTMENU, 0); return 0; }
+		if (hw_key(m, real_vk(h, w))) return 0;
 		break;
 	case WM_KEYDOWN: {
 		int line = font_height(1 << S_SZ_SH) * 3, page = view_height() - SC(30);
 		w = real_vk(h, w);
+		if (hw_key(m, w)) return 0;
 		switch (w) {
 		case VK_ESCAPE: PostMessageW(g_hwnd, WM_COMMAND, M_GOBACK, 0); return 0;
 		case VK_F2: return 0;
@@ -2667,10 +2723,23 @@ static void apply_font_setting(void)
 	g_tb_h = font_height(1 << S_SZ_SH) + SC(16);
 	if (g_tb_h < SC(32)) g_tb_h = SC(32);
 	g_status_h = 0;
-	menu_close();
 	layout_children();
 	relayout(1);
 	InvalidateRect(g_hwnd, NULL, TRUE);
+}
+
+static void menu_refresh(void);
+static void set_font_index(int i)
+{
+	char t[60];
+	if (i < 0) i = 0;
+	if (i >= NFONTSZ) i = NFONTSZ - 1;
+	g_set_font = i;
+	settings_save();
+	apply_font_setting();
+	menu_refresh();
+	sprintf(t, "글자 크기: %s", g_fontname[i]);
+	status_set(t);
 }
 
 /* tap on the address pill: edit the full address */
@@ -2953,7 +3022,7 @@ static void tr_apply(TrJob *t)
 
 /* ---------------- menu panel (Chrome style) ---------------- */
 #define MENUCLASS L"M480WebMenu"
-enum { MK_CMD, MK_TOGGLE, MK_SUB, MK_RADIO, MK_HEAD };
+enum { MK_CMD, MK_TOGGLE, MK_SUB, MK_RADIO, MK_HEAD, MK_ZOOM };
 typedef struct { int id; WCHAR label[48]; int kind, on, grey; } MItem;
 static MItem g_mi[24];
 static int g_nmi, g_msub, g_msel, g_mscroll, g_mrowh, g_mtop;   /* g_mtop: icon row height (main menu only) */
@@ -2973,7 +3042,6 @@ static void mi_add(int id, const char *label, int kind, int on, int grey)
 
 static void menu_build(void)
 {
-	static const char *fonts[4] = { "작게", "보통", "크게", "아주 크게" };
 	static const char *uas[4] = { "피처폰 (가장 가벼움)", "모바일 (안드로이드)", "데스크톱 (PC)", "IE Mobile" };
 	int i;
 	g_nmi = 0;
@@ -2986,6 +3054,7 @@ static void menu_build(void)
 		if (g_doc && g_doc->translated) mi_add(M_TRANSLATE, "원문 보기 (번역 끄기)", MK_CMD, 0, 0);
 		else mi_add(M_TRANSLATE, g_trctl ? "번역 중..." : "한국어로 번역", MK_CMD, 0, g_trctl != NULL || about);
 		mi_add(M_SIMPLE, "단순화 보기", MK_CMD, 0, about);
+		mi_add(M_ZOOM, "글자 크기", MK_ZOOM, 0, 0);
 		mi_add(M_DARK, "다크 모드", MK_TOGGLE, g_dark, 0);
 		mi_add(M_ADDSC, "홈 바로가기에 추가", MK_CMD, 0, about);
 		mi_add(M_SUB_SET, "설정", MK_SUB, 0, 0);
@@ -3002,7 +3071,7 @@ static void menu_build(void)
 		mi_add(M_COOKIES, "쿠키 삭제", MK_CMD, 0, 0);
 	} else if (g_msub == 1) {
 		mi_add(M_SUB_SET, "글자 크기", MK_HEAD, 0, 0);
-		for (i = 0; i < 4; i++) mi_add(M_FONT0 + i, fonts[i], MK_RADIO, g_set_font == i, 0);
+		for (i = 0; i < NFONTSZ; i++) mi_add(M_FSZ0 + i, g_fontname[i], MK_RADIO, g_set_font == i, 0);
 	} else {
 		mi_add(M_SUB_SET, "브라우저 식별", MK_HEAD, 0, 0);
 		for (i = 0; i < 4; i++) mi_add(M_UA0 + i, uas[i], MK_RADIO, g_set_ua == i, 0);
@@ -3057,6 +3126,12 @@ static void menu_activate(int row, int icon)
 	}
 	if (row < 0 || row >= g_nmi || g_mi[row].grey) return;
 	id = g_mi[row].id;
+	if (g_mi[row].kind == MK_ZOOM) {
+		/* icon = which half of the row was tapped: 0..1 smaller, 2..3 larger (keyboard: Enter = larger) */
+		g_msel = row;   /* keep the size row in view (and selected) while the panel re-sizes */
+		set_font_index(g_set_font + (icon >= 2 ? 1 : -1));
+		return;
+	}
 	if (g_mi[row].kind == MK_SUB || g_mi[row].kind == MK_HEAD) {
 		if (g_mi[row].kind == MK_HEAD) g_msub = (g_msub == 3) ? 0 : 3;
 		else g_msub = id == M_SUB_SET ? 3 : id == M_SUB_FONT ? 1 : 2;
@@ -3121,6 +3196,27 @@ static void menu_paint(HWND h, HDC hdc)
 			int sw = g_mrowh * 6 / 5, sh = g_mrowh / 2, sx = r.right - SC(10) - sw, sy = y + (g_mrowh - sh) / 2;
 			round_rect(mdc, sx, sy, sx + sw, sy + sh, sh, m->on ? blue : DK(RGB(189, 193, 198), RGB(95, 99, 104)), m->on ? blue : DK(RGB(189, 193, 198), RGB(95, 99, 104)));
 			round_rect(mdc, m->on ? sx + sw - sh + 1 : sx + 1, sy + 1, m->on ? sx + sw - 1 : sx + sh - 1, sy + sh - 1, sh, RGB(255, 255, 255), RGB(255, 255, 255));
+		} else if (m->kind == MK_ZOOM) {
+			/* [가-]  보통  [가+] */
+			int bwz = g_mrowh + SC(6), bh = g_mrowh - SC(10), by = y + SC(5);
+			int xp = r.right - SC(8) - bwz, xm = xp - bwz - SC(52);
+			RECT vr;
+			WCHAR *val = utf8_to_w(g_fontname[g_set_font], -1, NULL);
+			round_rect(mdc, xm, by, xm + bwz, by + bh, bh, sel, line);
+			round_rect(mdc, xp, by, xp + bwz, by + bh, bh, sel, line);
+			SelectObject(mdc, font_for(0));
+			SetTextColor(mdc, g_set_font > 0 ? ink : dim);
+			vr.left = xm; vr.right = xm + bwz; vr.top = by; vr.bottom = by + bh;
+			DrawTextW(mdc, L"가-", -1, &vr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+			SelectObject(mdc, font_for((2 << S_SZ_SH)));
+			SetTextColor(mdc, g_set_font < NFONTSZ - 1 ? ink : dim);
+			vr.left = xp; vr.right = xp + bwz;
+			DrawTextW(mdc, L"가+", -1, &vr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+			SelectObject(mdc, font_for(0));
+			SetTextColor(mdc, blue);
+			vr.left = xm + bwz; vr.right = xp;
+			DrawTextW(mdc, val, -1, &vr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+			free(val);
 		} else if (m->kind == MK_SUB) {
 			int cx = r.right - SC(16), cy = y + g_mrowh / 2, s = g_mrowh / 7;
 			thick_line(mdc, cx - s, cy - s * 2, cx + s, cy, 2, dim);
@@ -3213,6 +3309,12 @@ static LRESULT CALLBACK menu_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 		GetClientRect(h, &r);
 		g_mpress = -2;
 		InvalidateRect(h, NULL, FALSE);
+		if (!g_mmoved && row >= 0 && g_mi[row].kind == MK_ZOOM) {
+			int bwz = g_mrowh + SC(6), xp = r.right - SC(8) - bwz, xm = xp - bwz - SC(52);
+			if (x >= xp - SC(10)) menu_activate(row, 3);
+			else if (x >= xm - SC(10) && x < xm + bwz + SC(10)) menu_activate(row, 0);
+			return 0;
+		}
 		if (!g_mmoved && row != -2) menu_activate(row, menu_icon_at(x, r.right));
 		return 0;
 	}
@@ -3230,26 +3332,31 @@ static LRESULT CALLBACK menu_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 			else if (g_msel < g_nmi - 1) g_msel++;
 			menu_ensure_visible(); InvalidateRect(h, NULL, FALSE); return 0;
 		case VK_LEFT:
+			if (g_msel >= 0 && g_mi[g_msel].kind == MK_ZOOM) { menu_activate(g_msel, 0); return 0; }
 			if (g_msel < -1) { if (g_msel < -2) g_msel++; InvalidateRect(h, NULL, FALSE); return 0; }
 			if (g_msub) { g_msub = g_msub == 3 ? 0 : 3; g_msel = 0; g_mscroll = 0; menu_build(); menu_place(); return 0; }
 			return 0;
 		case VK_RIGHT:
+			if (g_msel >= 0 && g_mi[g_msel].kind == MK_ZOOM) { menu_activate(g_msel, 3); return 0; }
 			if (g_msel < -1) { if (g_msel > -5) g_msel--; InvalidateRect(h, NULL, FALSE); return 0; }
 			if (g_msel >= 0 && g_mi[g_msel].kind == MK_SUB) menu_activate(g_msel, 0);
 			return 0;
 		case VK_RETURN:
 			if (g_msel < -1) menu_activate(-1, -2 - g_msel);
-			else if (g_msel >= 0) menu_activate(g_msel, 0);
+			else if (g_msel >= 0) menu_activate(g_msel, g_mi[g_msel].kind == MK_ZOOM ? 3 : 0);
 			return 0;
 		case VK_BACK: case VK_ESCAPE:
 			if (g_msub) { g_msub = g_msub == 3 ? 0 : 3; g_msel = 0; g_mscroll = 0; menu_build(); menu_place(); }
 			else menu_close();
 			return 0;
-		case VK_F2: return 0;
+		case VK_F1: case VK_F2: case VK_F3: case VK_F4: return 0;
 		}
 		break;
 	case WM_KEYUP:
-		if (real_vk(h, w) == VK_F2) { menu_close(); return 0; }
+		w = real_vk(h, w);
+		if (w == VK_F2) { PostMessageW(g_hwnd, WM_COMMAND, M_SOFTMENU, 0); return 0; }   /* toggles = closes */
+		if (w == VK_F1) { menu_close(); return 0; }
+		if (hw_key(m, w)) return 0;
 		break;
 	}
 	return DefWindowProcW(h, m, w, l);
@@ -3275,15 +3382,31 @@ static void show_menu(void)
 	g_mscroll = 0;
 	g_mpress = -2;
 	menu_build();
-	g_menu = CreateWindowExW(0, MENUCLASS, L"", WS_CHILD | WS_VISIBLE, 0, 0, 10, 10, g_hwnd, NULL, g_inst, NULL);
+	g_menu = CreateWindowExW(0, MENUCLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 10, 10, g_hwnd, NULL, g_inst, NULL);
 	if (!g_menu) return;
 	menu_place();
 	SetWindowPos(g_menu, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
 	SetFocus(g_menu);
 }
 
+static void menu_refresh(void)
+{
+	if (!g_menu) return;
+	menu_build();
+	menu_place();
+	menu_ensure_visible();
+	SetWindowPos(g_menu, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+	InvalidateRect(g_menu, NULL, FALSE);
+	UpdateWindow(g_menu);
+	SetFocus(g_menu);
+}
+
 static LRESULT CALLBACK addr_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
+	if ((m == WM_KEYDOWN || m == WM_KEYUP) && (w == VK_F1 || w == VK_F2 || w == VK_F3 || w == VK_F4)) {
+		if (m == WM_KEYUP) { SetFocus(g_view); hw_key(m, w); }
+		return 0;
+	}
 	if (m == WM_KEYDOWN && w == VK_RETURN) {
 		int n = GetWindowTextLengthW(h);
 		WCHAR *t = (WCHAR *)malloc((n + 1) * sizeof(WCHAR));
@@ -3343,7 +3466,7 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 		g_hwnd = h;
 		g_addr = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL, 0, 0, 10, 10, h, (HMENU)ID_ADDR, g_inst, NULL);
 		g_addr_proc = (WNDPROC)SetWindowLongW(g_addr, GWL_WNDPROC, (LONG)addr_proc);
-		g_view = CreateWindowExW(0, VIEWCLASS, L"", WS_CHILD | WS_VISIBLE, 0, 0, 10, 10, h, NULL, g_inst, NULL);
+		g_view = CreateWindowExW(0, VIEWCLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 10, 10, h, NULL, g_inst, NULL);
 		return 0;
 	}
 	case WM_SIZE:
@@ -3445,8 +3568,12 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 			relayout(1);
 			if (g_images_on) start_images();
 			return 0;
+		case M_FONTUP: set_font_index(g_set_font + 1); return 0;
+		case M_FONTDN: set_font_index(g_set_font - 1); return 0;
+		case M_FSZ0: case M_FSZ0 + 1: case M_FSZ0 + 2: case M_FSZ0 + 3: case M_FSZ0 + 4: case M_FSZ0 + 5:
+			set_font_index(LOWORD(w) - M_FSZ0); return 0;
 		case M_FONT0: case M_FONT1: case M_FONT2: case M_FONT3:
-			g_set_font = LOWORD(w) - M_FONT0;
+			g_set_font = LOWORD(w) - M_FONT0 + 1;
 			settings_save();
 			apply_font_setting();
 			return 0;
@@ -3457,8 +3584,14 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 			if (g_doc && strncmp(g_doc->url, "about:", 6)) navigate(g_doc->url, NULL, 0, NULL, NAV_RELOAD);
 			return 0;
 		case M_TOP: set_scroll(0); return 0;
-		case M_TOP - 100: case M_GOBACK: go_hist(-1); return 0;
-		case M_SOFTMENU: show_menu(); return 0;
+		case M_TOP - 100: case M_GOBACK:
+			if (l == 0x50F7 && GetTickCount() - g_soft_t < 350) return 0;   /* same press seen twice */
+			if (l == 0x50F7) g_soft_t = GetTickCount();
+			menu_close(); go_hist(-1); return 0;
+		case M_SOFTMENU:
+			if (GetTickCount() - g_soft_t < 350) return 0;   /* hot key + key message for one press */
+			g_soft_t = GetTickCount();
+			show_menu(); return 0;
 		case M_BOTTOM: set_scroll(g_lay.height); return 0;
 		case M_INFO: page_info(); return 0;
 		case M_COOKIES:
@@ -3468,6 +3601,7 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 		}
 		break;
 	case WM_TIMER:
+		if (w == TM_REGRAB) { KillTimer(h, TM_REGRAB); if (GetForegroundWindow() == h) softkey_grab(1); return 0; }
 		if (w == TM_TOAST) { KillTimer(h, TM_TOAST); g_toast[0] = 0; InvalidateRect(g_view, NULL, FALSE); return 0; }
 		if (w == TM_PROG) {
 			RECT pr;
@@ -3542,12 +3676,13 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 		if (w == 224 /* SPI_SETSIPINFO */ || w == SPI_SETWORKAREA) fit_window();
 		break;
 	case WM_ACTIVATE:
-		if (LOWORD(w) != WA_INACTIVE) { fit_window(); softkey_grab(1); }
-		else softkey_grab(0);
+		if (LOWORD(w) != WA_INACTIVE) { fit_window(); softkey_grab(1); SetTimer(h, TM_REGRAB, 400, NULL); }
+		else { KillTimer(h, TM_REGRAB); softkey_grab(0); }
 		break;
 	case WM_HOTKEY:
-		if (w == HK_SOFT2) {
-			if (LOWORD(l) & MOD_KEYUP) show_menu();
+		if (w == HK_SOFT2 || w == HK_SOFT1) {
+			if (LOWORD(l) & MOD_KEYUP)
+				SendMessageW(h, WM_COMMAND, w == HK_SOFT2 ? M_SOFTMENU : M_GOBACK, w == HK_SOFT2 ? 0 : 0x50F7);
 			return 0;
 		}
 		break;
