@@ -3027,6 +3027,7 @@ typedef struct { int id; WCHAR label[48]; int kind, on, grey; } MItem;
 static MItem g_mi[24];
 static int g_nmi, g_msub, g_msel, g_mscroll, g_mrowh, g_mtop;   /* g_mtop: icon row height (main menu only) */
 static int g_mdown, g_mdown_y, g_mmoved, g_mpress = -2;
+static int g_mfoot;   /* height of the ▲▼ scroll bar at the bottom of the panel (0 = everything fits) */
 
 static void mi_add(int id, const char *label, int kind, int on, int grey)
 {
@@ -3080,6 +3081,18 @@ static void menu_build(void)
 }
 
 static int menu_content_h(void) { return g_mtop + g_nmi * g_mrowh + SC(4); }
+static int menu_list_h(void)
+{
+	RECT r;
+	GetClientRect(g_menu, &r);
+	return r.bottom - g_mfoot;
+}
+static void menu_clamp(void)
+{
+	int mx = menu_content_h() - menu_list_h();
+	if (g_mscroll > mx) g_mscroll = mx;
+	if (g_mscroll < 0) g_mscroll = 0;
+}
 
 static void menu_place(void)
 {
@@ -3092,11 +3105,14 @@ static void menu_place(void)
 	if (w < SC(170)) w = cr.right - SC(16);
 	if (w > cr.right - SC(8)) w = cr.right - SC(8);
 	maxh = cr.bottom - g_tb_h - SC(6);
+#ifdef _WIN32_WCE
+	maxh -= SC(22);   /* keep clear of the keyboard (가) button at the bottom of the screen */
+#endif
 	h = menu_content_h();
-	if (h > maxh) h = maxh;
-	if (g_mscroll > menu_content_h() - h) g_mscroll = menu_content_h() - h;
-	if (g_mscroll < 0) g_mscroll = 0;
+	g_mfoot = 0;
+	if (h > maxh) { h = maxh; g_mfoot = g_mrowh; }
 	MoveWindow(g_menu, cr.right - w - SC(4), g_tb_h - SC(2), w, h, TRUE);
+	menu_clamp();
 	InvalidateRect(g_menu, NULL, FALSE);
 }
 
@@ -3232,6 +3248,21 @@ static void menu_paint(HWND h, HDC hdc)
 		}
 		if (m->kind == MK_HEAD) fillc(mdc, SC(6), y + g_mrowh - 1, r.right - SC(6), y + g_mrowh, line);
 	}
+	if (g_mfoot) {
+		/* ▲ / ▼ buttons: move the list one page */
+		int fy = r.bottom - g_mfoot, half = r.right / 2, s2 = g_mfoot / 5, cy = fy + g_mfoot / 2;
+		int can_up = g_mscroll > 0, can_dn = g_mscroll < menu_content_h() - (r.bottom - g_mfoot);
+		POINT p[3];
+		fillc(mdc, 0, fy, r.right, r.bottom, DK(RGB(241, 243, 244), RGB(53, 54, 58)));
+		if (g_mpress == -20) fillc(mdc, 0, fy, half, r.bottom, sel);
+		if (g_mpress == -21) fillc(mdc, half, fy, r.right, r.bottom, sel);
+		fillc(mdc, 0, fy, r.right, fy + 1, line);
+		fillc(mdc, half, fy + SC(4), half + 1, r.bottom - SC(4), line);
+		p[0].x = half / 2; p[0].y = cy - s2; p[1].x = half / 2 - s2 * 2; p[1].y = cy + s2; p[2].x = half / 2 + s2 * 2; p[2].y = cy + s2;
+		draw_poly(mdc, p, 3, can_up ? ink : dim);
+		p[0].x = half + half / 2; p[0].y = cy + s2; p[1].x = half + half / 2 - s2 * 2; p[1].y = cy - s2; p[2].x = half + half / 2 + s2 * 2; p[2].y = cy - s2;
+		draw_poly(mdc, p, 3, can_dn ? ink : dim);
+	}
 	/* frame */
 	fillc(mdc, 0, 0, r.right, 1, line); fillc(mdc, 0, r.bottom - 1, r.right, r.bottom, line);
 	fillc(mdc, 0, 0, 1, r.bottom, line); fillc(mdc, r.right - 1, 0, r.right, r.bottom, line);
@@ -3244,6 +3275,7 @@ static void menu_paint(HWND h, HDC hdc)
 /* which row is at y (client); -1 = icon row, -2 = nothing */
 static int menu_row_at(int y)
 {
+	if (g_mfoot && y >= menu_list_h()) return -3;   /* scroll buttons */
 	y += g_mscroll;
 	if (g_mtop && y < g_mtop) return -1;
 	y -= g_mtop;
@@ -3261,7 +3293,8 @@ static void menu_ensure_visible(void)
 	top = g_mtop + g_msel * g_mrowh;
 	bot = top + g_mrowh;
 	if (top < g_mscroll) g_mscroll = top;
-	if (bot > g_mscroll + r.bottom) g_mscroll = bot - r.bottom;
+	if (bot > g_mscroll + r.bottom - g_mfoot) g_mscroll = bot - (r.bottom - g_mfoot);
+	menu_clamp();
 }
 
 static LRESULT CALLBACK menu_proc(HWND h, UINT m, WPARAM w, LPARAM l)
@@ -3281,7 +3314,7 @@ static LRESULT CALLBACK menu_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 		GetClientRect(h, &r);
 		SetCapture(h);
 		g_mdown = 1; g_mdown_y = y; g_mmoved = 0;
-		g_mpress = row == -1 ? -10 - menu_icon_at(x, r.right) : row;
+		g_mpress = row == -1 ? -10 - menu_icon_at(x, r.right) : row == -3 ? (x < r.right / 2 ? -20 : -21) : row;
 		InvalidateRect(h, NULL, FALSE);
 		return 0;
 	}
@@ -3291,11 +3324,10 @@ static LRESULT CALLBACK menu_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 			RECT r;
 			GetClientRect(h, &r);
 			if (!g_mmoved && abs(y - g_mdown_y) > 6) { g_mmoved = 1; g_mpress = -2; }
-			if (g_mmoved && menu_content_h() > r.bottom) {
+			if (g_mmoved && g_mfoot) {
 				g_mscroll -= y - g_mdown_y;
 				g_mdown_y = y;
-				if (g_mscroll < 0) g_mscroll = 0;
-				if (g_mscroll > menu_content_h() - r.bottom) g_mscroll = menu_content_h() - r.bottom;
+				menu_clamp();
 				InvalidateRect(h, NULL, FALSE);
 			}
 		}
@@ -3309,6 +3341,13 @@ static LRESULT CALLBACK menu_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 		GetClientRect(h, &r);
 		g_mpress = -2;
 		InvalidateRect(h, NULL, FALSE);
+		if (!g_mmoved && row == -3) {
+			int pg = menu_list_h() - g_mrowh;
+			if (pg < g_mrowh) pg = g_mrowh;
+			g_mscroll += x < r.right / 2 ? -pg : pg;
+			menu_clamp();
+			return 0;
+		}
 		if (!g_mmoved && row >= 0 && g_mi[row].kind == MK_ZOOM) {
 			int bwz = g_mrowh + SC(6), xp = r.right - SC(8) - bwz, xm = xp - bwz - SC(52);
 			if (x >= xp - SC(10)) menu_activate(row, 3);

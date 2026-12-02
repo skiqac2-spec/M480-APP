@@ -119,7 +119,7 @@ M480Comic/README.txt	-	사용 설명서
 M480Wipi/M480Wipi.cab	-	설치 파일 - 누르면 설치
 M480Wipi/M480Wipi.exe	-	설치 없이 쓰는 실행 파일
 M480Wipi/README.txt	-	사용 설명서 (게임 넣는 폴더 안내)
-@M480Web	M480Web 웹 브라우저 (TLS 1.2)	2026-12-02 (2) 소프트키 메뉴 수정·글자 크기 메뉴
+@M480Web	M480Web 웹 브라우저 (TLS 1.2)	2026-12-02 (3) 메뉴 스크롤 단추
 M480Web/M480Web.cab	-	설치 파일 - 누르면 설치 (설치 중 브라우저가 종료됨)
 M480Web/M480Web.exe	-	설치 없이 쓰는 실행 파일
 M480Web/README.txt	-	사용 설명서
