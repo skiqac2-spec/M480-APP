@@ -2211,11 +2211,41 @@ static void softkey_grab(int on)
 #endif
 }
 
+/* The floating keyboard (가/A) button sits on top of the page's ▲▼ buttons and the menu.
+   Hide it while M480Web is in front (the keyboard still pops up by itself when the
+   address box or a form field is tapped), give it back when we leave. */
+typedef BOOL (WINAPI *PSHFullScreen)(HWND, DWORD);
+static HWND g_sipbtn_hidden;
+static void sip_button(int hide)
+{
+#ifdef _WIN32_WCE
+	static PSHFullScreen fs;
+	static int looked;
+	HWND sb;
+	if (!looked) {
+		HMODULE m = LoadLibraryW(L"aygshell.dll");
+		looked = 1;
+		if (m) fs = (PSHFullScreen)GetProcAddressW(m, L"SHFullScreen");
+	}
+	if (fs) fs(g_hwnd, hide ? 0x0008 /* SHFS_HIDESIPBUTTON */ : 0x0004 /* SHFS_SHOWSIPBUTTON */);
+	if (hide) {
+		sb = FindWindowW(L"MS_SIPBUTTON", NULL);
+		if (sb && IsWindowVisible(sb)) { ShowWindow(sb, SW_HIDE); g_sipbtn_hidden = sb; }
+	} else if (g_sipbtn_hidden) {
+		if (IsWindow(g_sipbtn_hidden)) ShowWindow(g_sipbtn_hidden, SW_SHOW);
+		g_sipbtn_hidden = NULL;
+	}
+#else
+	(void)hide;
+#endif
+}
+
 /* leave M480Web for the phone's home screen (End key while we hold all keys) */
 static void go_desktop(void)
 {
 	HWND d = FindWindowW(L"DesktopExplorerWindow", NULL);
 	softkey_grab(0);
+	sip_button(0);
 	if (d) SetForegroundWindow(d);
 	else ShowWindow(g_hwnd, SW_MINIMIZE);
 }
@@ -3105,9 +3135,6 @@ static void menu_place(void)
 	if (w < SC(170)) w = cr.right - SC(16);
 	if (w > cr.right - SC(8)) w = cr.right - SC(8);
 	maxh = cr.bottom - g_tb_h - SC(6);
-#ifdef _WIN32_WCE
-	maxh -= SC(22);   /* keep clear of the keyboard (가) button at the bottom of the screen */
-#endif
 	h = menu_content_h();
 	g_mfoot = 0;
 	if (h > maxh) { h = maxh; g_mfoot = g_mrowh; }
@@ -3640,7 +3667,7 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 		}
 		break;
 	case WM_TIMER:
-		if (w == TM_REGRAB) { KillTimer(h, TM_REGRAB); if (GetForegroundWindow() == h) softkey_grab(1); return 0; }
+		if (w == TM_REGRAB) { KillTimer(h, TM_REGRAB); if (GetForegroundWindow() == h) { softkey_grab(1); sip_button(1); } return 0; }
 		if (w == TM_TOAST) { KillTimer(h, TM_TOAST); g_toast[0] = 0; InvalidateRect(g_view, NULL, FALSE); return 0; }
 		if (w == TM_PROG) {
 			RECT pr;
@@ -3715,8 +3742,8 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 		if (w == 224 /* SPI_SETSIPINFO */ || w == SPI_SETWORKAREA) fit_window();
 		break;
 	case WM_ACTIVATE:
-		if (LOWORD(w) != WA_INACTIVE) { fit_window(); softkey_grab(1); SetTimer(h, TM_REGRAB, 400, NULL); }
-		else { KillTimer(h, TM_REGRAB); softkey_grab(0); }
+		if (LOWORD(w) != WA_INACTIVE) { fit_window(); softkey_grab(1); sip_button(1); SetTimer(h, TM_REGRAB, 400, NULL); }
+		else { KillTimer(h, TM_REGRAB); softkey_grab(0); sip_button(0); }
 		break;
 	case WM_HOTKEY:
 		if (w == HK_SOFT2 || w == HK_SOFT1) {
@@ -3732,6 +3759,8 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 		DestroyWindow(h);
 		return 0;
 	case WM_DESTROY:
+		softkey_grab(0);
+		sip_button(0);
 		stop_all();
 		settings_save();
 		marks_save(L"history.txt", g_vis, g_nvis);
