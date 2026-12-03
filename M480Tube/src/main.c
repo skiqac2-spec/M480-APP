@@ -22,7 +22,7 @@
 
 #define APPNAME   L"M480Tube"
 #define PLAYCLASS L"M480TubePlayer"
-#define VERSION   "4.2"
+#define VERSION   "4.3"
 
 unsigned short *thumb_decode(const unsigned char *data, int len, int tw, int th);
 
@@ -34,6 +34,7 @@ unsigned short *thumb_decode(const unsigned char *data, int len, int tw, int th)
 #define WM_APP_PART     (WM_APP + 6)
 #define WM_APP_IME      (WM_APP + 7)
 #define WM_APP_SHORTS   (WM_APP + 8)
+#define WM_APP_DL       (WM_APP + 9)
 
 #define ID_EDIT 100
 #define TM_PLAYER 1
@@ -56,7 +57,7 @@ enum {
 	M_IMPORT, M_UPDATE, M_SELFTEST, M_ABOUT, M_EXIT,
 	M_CLEARHIST, M_SUBMGR,
 	M_SORT0 = 1050, M_SORT1, M_SORT2, M_SORT3, M_SORT4, M_SORT5,
-	C_PLAY = 1100, C_CHANNEL, C_SUB, C_UNSUB, C_DELHIST, C_MGR_UNSUB, C_FROMSTART
+	C_PLAY = 1100, C_CHANNEL, C_SUB, C_UNSUB, C_DELHIST, C_MGR_UNSUB, C_FROMSTART, C_SAVE, C_SAVEDEL, C_SAVERETRY
 };
 
 /* ---------------- theme ---------------- */
@@ -77,7 +78,7 @@ static const Theme *T = &g_light;
 static HBRUSH g_editbr;
 
 /* ---------------- views ---------------- */
-enum { V_SEARCH, V_SUBS, V_CHANNEL, V_HIST, V_MGR };
+enum { V_SEARCH, V_SUBS, V_CHANNEL, V_HIST, V_MGR, V_SAVED };
 typedef struct {
 	int kind, uid;
 	YtList list;
@@ -95,7 +96,8 @@ typedef struct {
 	char msg[300];         /* shown when the list is empty */
 } View;
 
-static View g_vsearch, g_vsubs, g_vhist, g_vmgr;
+static View g_vsearch, g_vsubs, g_vhist, g_vmgr, g_vsaved;
+static int g_hsub;         /* history tab: 0 watch history, 1 saved videos */
 static int g_mgr;          /* subscription manager open */
 static void apply_sort(View *v);
 static void number_items(View *v, int from);
@@ -178,7 +180,7 @@ static View *cur(void)
 {
 	if (g_nchan) return g_chan[g_nchan - 1];
 	if (g_mgr) return &g_vmgr;
-	return g_tab == 1 ? &g_vsubs : g_tab == 2 ? &g_vhist : &g_vsearch;
+	return g_tab == 1 ? &g_vsubs : g_tab == 2 ? (g_hsub ? &g_vsaved : &g_vhist) : &g_vsearch;
 }
 
 static View *view_by_uid(int uid)
@@ -658,13 +660,17 @@ static View *cur(void);
 static void ime_clear(void);
 static void ime_restore(WCHAR *w);
 static void ime_paint(HDC dc, int w);
-static int has_subrow(View *v) { return v->kind == V_CHANNEL || v->kind == V_SEARCH || v->kind == V_SUBS; }
+static int has_subrow(View *v) { return v->kind == V_CHANNEL || v->kind == V_SEARCH || v->kind == V_SUBS || v->kind == V_HIST || v->kind == V_SAVED; }
 static int content_top(void) { return g_topbar + g_tabbar + (has_subrow(cur()) ? g_tabbar : 0); }
 /* second tab row: channel [동영상][쇼츠][지난 라이브], search / subscriptions [전체][일반][쇼츠]; [정렬] on the right */
 static void sub_rects(int w, RECT r3[3], RECT *sortr)
 {
 	int y0 = g_topbar + g_tabbar, y1 = y0 + g_tabbar;
-	if (cur()->kind == V_CHANNEL) {
+	if (cur()->kind == V_HIST || cur()->kind == V_SAVED) {
+		SetRect(&r3[0], 0, y0, 80, y1);
+		SetRect(&r3[1], 80, y0, 176, y1);
+		SetRectEmpty(&r3[2]);
+	} else if (cur()->kind == V_CHANNEL) {
 		SetRect(&r3[0], 0, y0, 62, y1);
 		SetRect(&r3[1], 62, y0, 112, y1);
 		SetRect(&r3[2], 112, y0, 198, y1);
@@ -2062,6 +2068,7 @@ static void paint_list(HDC dc, int w, int h)
 		if (v->busy) m = v->kind == V_SUBS ? "구독 피드를 불러오는 중..." : "불러오는 중...";
 		else if (v->msg[0]) m = v->msg;
 		else if (v->kind == V_SUBS) m = "구독 탭입니다. 잠시 후 구독 채널의 새 영상이 나옵니다.";
+		else if (v->kind == V_SAVED) m = "저장한 영상이 없습니다.\n\n영상을 길게 눌러 '저장하기'를 고르면\n메모리 카드에 받아 두고\n인터넷 없이 볼 수 있습니다.";
 		else if (v->kind == V_HIST) m = "아직 본 영상이 없습니다.\n\n[검색] 탭에서 영상을 찾아 보면\n여기에 최근 본 순서대로 쌓입니다.";
 		else m = "위 칸에 검색어를 입력하고\n'검색'을 누르세요.\n\n영상을 누르면 재생되고,\n채널 이름을 누르면 채널로 갑니다.\n\n목록/격자, 다크 모드는\n오른쪽 위 메뉴에 있습니다.";
 		text_u8(g_bbdc, m, &r, DT_CENTER | DT_WORDBREAK);
@@ -2194,8 +2201,8 @@ static void tab_buttons(int w, RECT *sortr, RECT *mgrr, RECT *refr)
 		if (bw > 64) bw = 64;
 		SetRect(refr, w - bw, g_topbar, w, g_topbar + g_tabbar);
 		SetRect(mgrr, w - 2 * bw, g_topbar, w - bw, g_topbar + g_tabbar);
-	} else if (g_tab == 0) {
-		/* search: sort is on the second row */
+	} else if (g_tab == 0 || g_tab == 2) {
+		/* search / history: sort is on the second row */
 	} else {
 		bw = w - left;
 		if (bw > 56) bw = 56;
@@ -2272,14 +2279,15 @@ static void paint_tabbar(HDC dc, int w)
 		}
 	}
 	if (has_subrow(v)) {
-		static const char *chn[3] = { "동영상", "쇼츠", "지난 라이브" }, *fln[3] = { "전체", "일반", "쇼츠" };
+		static const char *chn[3] = { "동영상", "쇼츠", "지난 라이브" }, *fln[3] = { "전체", "일반", "쇼츠" }, *hsn[3] = { "시청 기록", "저장한 영상", "" };
 		RECT r3[3], sr;
-		int k, on = v->kind == V_CHANNEL ? v->ctab : v->filt;
+		int hs = v->kind == V_HIST || v->kind == V_SAVED;
+		int k, on = v->kind == V_CHANNEL ? v->ctab : hs ? g_hsub : v->filt;
 		sub_rects(w, r3, &sr);
 		fill(dc, 0, sr.top, w, sr.bottom, T->tabbg);
 		fill(dc, 0, sr.bottom - 1, w, sr.bottom, T->sep);
 		SelectObject(dc, g_fontb);
-		for (k = 0; k < 3; k++) draw_tab(dc, &r3[k], v->kind == V_CHANNEL ? chn[k] : fln[k], on == k);
+		for (k = 0; k < 3; k++) if (!IsRectEmpty(&r3[k])) draw_tab(dc, &r3[k], v->kind == V_CHANNEL ? chn[k] : hs ? hsn[k] : fln[k], on == k);
 		SelectObject(dc, g_fonts);
 		draw_btn(dc, &sr, v->sort ? "정렬*" : "정렬", v->sort != 0);
 	}
@@ -2381,6 +2389,414 @@ static void show_menu(void)
 
 static int g_ctx_idx = -1;
 
+/* ---------------- saved videos (offline) ----------------
+   video and audio are downloaded side by side as <id>.v / <id>.a on the memory card
+   (\<card>\M480Tube\saved), and played from there with "file:" URLs */
+enum { SV_QUEUED, SV_LOADING, SV_DONE, SV_FAIL };
+#define SV_MAX 200
+#define SAVE_QUALITY 1          /* 144p: about 30-37 MB for 20 minutes */
+typedef struct {
+	char id[16];
+	int state, tries;
+	long vsize, asize, vgot, agot, dur_ms;
+	int vitag, aitag, w, h;
+} Saved;
+static Saved g_sv[SV_MAX];
+static int g_nsv;
+static HANDLE g_dl_ev;
+static volatile int g_dl_abort;          /* quit / delete the one being downloaded */
+static char g_dl_cur[16];                /* id being downloaded */
+static WCHAR g_save_dir[MAX_PATH];
+
+static int saved_find(const char *id)
+{
+	int i;
+	for (i = 0; i < g_nsv; i++) if (!strcmp(g_sv[i].id, id)) return i;
+	return -1;
+}
+
+/* the memory card if there is one (storage cards carry the 'temporary' attribute) */
+static void save_dir_init(void)
+{
+	WIN32_FIND_DATAW fd;
+	HANDLE f;
+	WCHAR p[MAX_PATH];
+	if (g_save_dir[0]) return;
+	f = FindFirstFileW(L"\\*", &fd);
+	if (f != INVALID_HANDLE_VALUE) {
+		do {
+			if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && (fd.dwFileAttributes & FILE_ATTRIBUTE_TEMPORARY)) {
+				_snwprintf(g_save_dir, MAX_PATH, L"\\%s\\M480Tube", fd.cFileName);
+				break;
+			}
+		} while (FindNextFileW(f, &fd));
+		FindClose(f);
+	}
+	if (!g_save_dir[0]) {
+		app_path(p, L"saved");
+		wcscpy(g_save_dir, p);
+	} else {
+		CreateDirectoryW(g_save_dir, NULL);
+		wcscat(g_save_dir, L"\\saved");
+	}
+	CreateDirectoryW(g_save_dir, NULL);
+	tube_log("saved videos go to %S", g_save_dir);
+}
+
+static void saved_path(WCHAR *out, const char *id, int audio)
+{
+	WCHAR wid[20];
+	MultiByteToWideChar(CP_UTF8, 0, id, -1, wid, 20);
+	save_dir_init();
+	_snwprintf(out, MAX_PATH, L"%s\\%s.%s", g_save_dir, wid, audio ? L"a" : L"v");
+}
+
+static long file_size_w(const WCHAR *p)
+{
+	FILE *f = _wfopen(p, L"rb");
+	long n;
+	if (!f) return 0;
+	fseek(f, 0, SEEK_END);
+	n = ftell(f);
+	fclose(f);
+	return n;
+}
+
+static void saved_save(void)
+{
+	WCHAR p[MAX_PATH];
+	FILE *f;
+	int i;
+	app_path(p, L"m480tube_saved.txt");
+	f = _wfopen(p, L"wb");
+	if (!f) return;
+	EnterCriticalSection(&g_lcs);
+	for (i = 0; i < g_nsv; i++) {
+		Saved *s = &g_sv[i];
+		int k;
+		YtItem *it = NULL;
+		for (k = 0; k < g_vsaved.list.n; k++) if (!strcmp(g_vsaved.list.items[k].id, s->id)) { it = &g_vsaved.list.items[k]; break; }
+		fprintf(f, "%s\t%d\t%ld\t%ld\t%d\t%d\t%d\t%d\t%ld\t", s->id, s->state == SV_LOADING ? SV_QUEUED : s->state,
+		        s->vsize, s->asize, s->vitag, s->aitag, s->w, s->h, s->dur_ms);
+		hist_field(f, it ? it->title : "");
+		hist_field(f, it ? it->channel : "");
+		hist_field(f, it ? it->chid : "");
+		hist_field(f, it ? it->length : "");
+		fputs("\r\n", f);
+	}
+	LeaveCriticalSection(&g_lcs);
+	fclose(f);
+}
+
+static void saved_meta(int si, char *out, int n)
+{
+	Saved *s = &g_sv[si];
+	long tot = s->vsize + s->asize, got = s->vgot + s->agot;
+	switch (s->state) {
+	case SV_DONE: _snprintf(out, n, "저장됨 · %ld.%ldMB", tot / 1048576, tot % 1048576 * 10 / 1048576); break;
+	case SV_FAIL: _snprintf(out, n, "받기 실패 · 길게 눌러 '다시 받기'"); break;
+	case SV_LOADING:
+		if (tot > 0) _snprintf(out, n, "받는 중 %d%% · %ld.%ld / %ld.%ldMB", (int)((double)got * 100 / tot),
+		                       got / 1048576, got % 1048576 * 10 / 1048576, tot / 1048576, tot % 1048576 * 10 / 1048576);
+		else _snprintf(out, n, "받는 중...");
+		break;
+	default: _snprintf(out, n, g_player_busy ? "대기 중 (영상 재생이 끝나면 받음)" : "대기 중"); break;
+	}
+	out[n - 1] = 0;
+}
+
+static void saved_refresh_item(int si)
+{
+	int k;
+	char meta[120];
+	saved_meta(si, meta, sizeof meta);
+	EnterCriticalSection(&g_lcs);
+	for (k = 0; k < g_vsaved.list.n + g_vsaved.hid.n; k++) {
+		YtItem *it = k < g_vsaved.list.n ? &g_vsaved.list.items[k] : &g_vsaved.hid.items[k - g_vsaved.list.n];
+		if (!strcmp(it->id, g_sv[si].id)) { free(it->meta); it->meta = xstrdup(meta); }
+	}
+	LeaveCriticalSection(&g_lcs);
+	if (cur() == &g_vsaved) list_invalidate();
+}
+
+static void saved_list_add(const YtItem *src, int front)
+{
+	YtList *l = &g_vsaved.list;
+	YtItem it;
+	memset(&it, 0, sizeof it);
+	strcpy(it.id, src->id);
+	strcpy(it.chid, src->chid);
+	it.title = xstrdup(src->title ? src->title : "");
+	it.channel = src->channel ? xstrdup(src->channel) : NULL;
+	it.length = src->length ? xstrdup(src->length) : NULL;
+	it.shorts = src->shorts;
+	EnterCriticalSection(&g_lcs);
+	l->items = (YtItem *)realloc(l->items, (l->n + 1) * sizeof(YtItem));
+	if (front) {
+		memmove(&l->items[1], &l->items[0], l->n * sizeof(YtItem));
+		l->items[0] = it;
+		l->items[0].ord = -(g_vsaved.ord_next++);
+	} else {
+		l->items[l->n] = it;
+		l->items[l->n].ord = g_vsaved.ord_next++;
+	}
+	l->n++;
+	LeaveCriticalSection(&g_lcs);
+}
+
+static void saved_load(void)
+{
+	WCHAR p[MAX_PATH];
+	FILE *f;
+	char line[2048];
+	app_path(p, L"m480tube_saved.txt");
+	f = _wfopen(p, L"rb");
+	if (!f) return;
+	while (g_nsv < SV_MAX && fgets(line, sizeof line, f)) {
+		char *fld[13], *s = line;
+		int n = 0;
+		Saved *sv;
+		YtItem it;
+		while (n < 13) {
+			char *t = strchr(s, '\t');
+			fld[n++] = s;
+			if (!t) break;
+			*t = 0;
+			s = t + 1;
+		}
+		if (n < 10 || strlen(fld[0]) > 15) continue;
+		sv = &g_sv[g_nsv++];
+		memset(sv, 0, sizeof *sv);
+		strcpy(sv->id, fld[0]);
+		sv->state = atoi(fld[1]);
+		sv->vsize = atol(fld[2]); sv->asize = atol(fld[3]);
+		sv->vitag = atoi(fld[4]); sv->aitag = atoi(fld[5]);
+		sv->w = atoi(fld[6]); sv->h = atoi(fld[7]);
+		sv->dur_ms = atol(fld[8]);
+		{
+			WCHAR fp[MAX_PATH];
+			saved_path(fp, sv->id, 0); sv->vgot = file_size_w(fp);
+			saved_path(fp, sv->id, 1); sv->agot = file_size_w(fp);
+		}
+		memset(&it, 0, sizeof it);
+		strcpy(it.id, sv->id);
+		it.title = fld[9];
+		it.channel = n > 10 && fld[10][0] ? fld[10] : NULL;
+		if (n > 11 && strlen(fld[11]) < 32) strcpy(it.chid, fld[11]);
+		{
+			char *e = n > 12 ? fld[12] : NULL;
+			if (e) { char *z = e + strlen(e); while (z > e && (z[-1] == '\r' || z[-1] == '\n')) *--z = 0; }
+			it.length = e && e[0] ? e : NULL;
+		}
+		saved_list_add(&it, 0);
+		saved_refresh_item(g_nsv - 1);
+	}
+	fclose(f);
+}
+
+static void saved_add(const YtItem *src)
+{
+	Saved *s;
+	if (saved_find(src->id) >= 0) { status_set("이미 저장한 영상입니다"); return; }
+	if (g_nsv >= SV_MAX) { status_set("저장은 200개까지 됩니다. 저장한 영상을 지워 주세요"); return; }
+	s = &g_sv[g_nsv++];
+	memset(s, 0, sizeof *s);
+	strcpy(s->id, src->id);
+	s->state = SV_QUEUED;
+	saved_list_add(src, 1);
+	saved_refresh_item(g_nsv - 1);
+	saved_save();
+	SetEvent(g_dl_ev);
+	status_set("저장 목록에 넣었습니다 ([기록] 탭 > [저장한 영상])");
+}
+
+static void saved_delete(const char *id)
+{
+	int si = saved_find(id), k;
+	WCHAR p[MAX_PATH];
+	if (si < 0) return;
+	if (g_dl_cur[0]) {
+		/* pause the running download while the list shifts (it starts again by itself) */
+		int t;
+		g_dl_abort = 2;
+		for (t = 0; t < 80 && g_dl_cur[0]; t++) Sleep(100);
+	}
+	si = saved_find(id);
+	if (si < 0) return;
+	saved_path(p, id, 0); DeleteFileW(p);
+	saved_path(p, id, 1); DeleteFileW(p);
+	memmove(&g_sv[si], &g_sv[si + 1], (g_nsv - si - 1) * sizeof(Saved));
+	g_nsv--;
+	EnterCriticalSection(&g_lcs);
+	view_unfilter(&g_vsaved);
+	for (k = 0; k < g_vsaved.list.n; k++)
+		if (!strcmp(g_vsaved.list.items[k].id, id)) {
+			free_item(&g_vsaved.list.items[k]);
+			memmove(&g_vsaved.list.items[k], &g_vsaved.list.items[k + 1], (g_vsaved.list.n - k - 1) * sizeof(YtItem));
+			g_vsaved.list.n--;
+			break;
+		}
+	LeaveCriticalSection(&g_lcs);
+	saved_save();
+	clamp_scroll();
+	InvalidateRect(g_hwnd, NULL, FALSE);
+	status_set("저장한 영상을 지웠습니다");
+}
+
+/* one file: continue from what is already on the card */
+static int dl_file(Saved *sv, const char *url, long size, const WCHAR *path, int audio, YtStreams *ys)
+{
+	HStream *hs;
+	NetCtl ctl;
+	FILE *f;
+	long pos = file_size_w(path);
+	unsigned char *buf;
+	int fails = 0;
+	DWORD last = 0;
+	if (size > 0 && pos >= size) return 1;
+	memset(&ctl, 0, sizeof ctl);
+	ctl.ua = ys->ua[0] ? ys->ua : NULL;
+	hs = hs_new(&ctl);
+	f = _wfopen(path, L"ab");
+	buf = (unsigned char *)malloc(32768);
+	if (!hs || !f || !buf) { if (hs) hs_free(hs); if (f) fclose(f); free(buf); return 0; }
+	while (!g_quit && (size <= 0 || pos < size)) {
+		long end = pos + 1024 * 1024 - 1;
+		int st, r;
+		if (g_dl_abort) break;
+		while (g_player_busy && !g_dl_abort && !g_quit) Sleep(500);    /* a video is streaming: give it the network */
+		if (size > 0 && end >= size) end = size - 1;
+		hs_options(hs, ys->media_post, ys->media_rn, 0);
+		st = hs_get(hs, url, pos, end);
+		if (st == 403 || st == 410) { tube_log("save %s: HTTP %d (links expired?)", sv->id, st); break; }
+		if (st != 206 && st != 200) {
+			if (++fails > 6) break;
+			Sleep(1000 * fails);
+			continue;
+		}
+		if (size <= 0) { size = hs_total(hs); if (audio) sv->asize = size; else sv->vsize = size; }
+		while ((r = hs_read(hs, buf, 32768)) > 0) {
+			if (fwrite(buf, 1, r, f) != (size_t)r) { tube_log("save: write failed (card full?)"); r = -2; break; }
+			pos += r;
+			if (audio) sv->agot = pos; else sv->vgot = pos;
+			if (GetTickCount() - last > 700) { last = GetTickCount(); PostMessageW(g_hwnd, WM_APP_DL, 0, 0); }
+			if (g_dl_abort || g_quit) break;
+		}
+		if (r == -2) break;
+		if (r < 0) { if (++fails > 6) break; Sleep(1000 * fails); }
+		else fails = 0;
+		if (size <= 0 && r == 0) break;
+	}
+	fclose(f);
+	hs_free(hs);
+	free(buf);
+	return size > 0 && pos >= size;
+}
+
+static DWORD WINAPI dl_thread(LPVOID arg)
+{
+	(void)arg;
+	while (!g_quit) {
+		int i, si = -1;
+		char id[16];
+		Saved *sv;
+		YtStreams ys;
+		NetCtl ctl;
+		WCHAR vp[MAX_PATH], ap[MAX_PATH];
+		int ok = 0;
+		if (g_dl_abort == 2) g_dl_abort = 0;
+		for (i = 0; i < g_nsv; i++) if (g_sv[i].state == SV_QUEUED || g_sv[i].state == SV_LOADING) { si = i; break; }
+		if (si < 0 || g_player_busy) { WaitForSingleObject(g_dl_ev, 3000); continue; }
+		sv = &g_sv[si];
+		strcpy(id, sv->id);
+		strcpy(g_dl_cur, id);
+		sv->state = SV_LOADING;
+		PostMessageW(g_hwnd, WM_APP_DL, 0, 0);
+		memset(&ys, 0, sizeof ys);
+		memset(&ctl, 0, sizeof ctl);
+		/* fresh links every time (they expire after a few hours) */
+		if (yt_streams(id, SAVE_QUALITY, &ys, &ctl)) {
+			saved_path(vp, id, 0);
+			saved_path(ap, id, 1);
+			if (sv->vitag && (sv->vitag != ys.vitag || (sv->vsize && sv->vsize != ys.vsize))) { DeleteFileW(vp); sv->vgot = 0; }
+			if (sv->aitag && (sv->aitag != ys.aitag || (sv->asize && sv->asize != ys.asize))) { DeleteFileW(ap); sv->agot = 0; }
+			sv->vitag = ys.vitag; sv->aitag = ys.aitag;
+			sv->vsize = ys.vsize; sv->asize = ys.asize;
+			sv->w = ys.w; sv->h = ys.h;
+			sv->dur_ms = ys.dur_ms;
+			PostMessageW(g_hwnd, WM_APP_DL, 1, 0);   /* save the index */
+			ok = dl_file(sv, ys.vurl, ys.vsize, vp, 0, &ys) && (!ys.aurl || dl_file(sv, ys.aurl, ys.asize, ap, 1, &ys));
+		} else tube_log("save %s: no streams (%s)", id, ys.err);
+		yt_streams_free(&ys);
+		if (g_dl_abort == 2 || g_quit) { g_dl_cur[0] = 0; continue; }
+		si = saved_find(id);
+		if (si >= 0) {
+			if (ok) g_sv[si].state = SV_DONE;
+			else if (g_player_busy) g_sv[si].state = SV_QUEUED;           /* interrupted by playback: later */
+			else if (++g_sv[si].tries >= 3) g_sv[si].state = SV_FAIL;
+			else { g_sv[si].state = SV_QUEUED; Sleep(3000); }
+		}
+		g_dl_cur[0] = 0;
+		PostMessageW(g_hwnd, WM_APP_DL, 1, 0);
+	}
+	return 0;
+}
+
+static void on_dl_progress(int save)
+{
+	int i;
+	for (i = 0; i < g_nsv; i++) saved_refresh_item(i);
+	if (save) saved_save();
+}
+
+/* play a finished download from the card */
+static void saved_play(int idx)
+{
+	YtItem *it = &g_vsaved.list.items[idx];
+	int si = saved_find(it->id);
+	StreamJob *j;
+	char path[MAX_PATH * 3];
+	WCHAR wp[MAX_PATH];
+	char *u;
+	if (si < 0) return;
+	if (g_sv[si].state != SV_DONE) {
+		char meta[120];
+		saved_meta(si, meta, sizeof meta);
+		status_set(meta);
+		return;
+	}
+	if (g_opening || g_player) { if (g_pip) close_player(); else return; }
+	j = (StreamJob *)calloc(1, sizeof(StreamJob));
+	strcpy(j->id, it->id);
+	j->ok = 1;
+	j->s.title = xstrdup(it->title ? it->title : "");
+	j->s.dur_ms = g_sv[si].dur_ms;
+	saved_path(wp, it->id, 0);
+	u = w_to_utf8(wp, -1);
+	_snprintf(path, sizeof path, "file:%s", u ? u : "");
+	free(u);
+	j->s.vurl = xstrdup(path);
+	saved_path(wp, it->id, 1);
+	u = w_to_utf8(wp, -1);
+	_snprintf(path, sizeof path, "file:%s", u ? u : "");
+	free(u);
+	j->s.aurl = g_sv[si].aitag ? xstrdup(path) : NULL;
+	j->s.vsize = g_sv[si].vsize;
+	j->s.asize = g_sv[si].asize;
+	j->s.vitag = g_sv[si].vitag;
+	j->s.aitag = g_sv[si].aitag;
+	j->s.w = g_sv[si].w;
+	j->s.h = g_sv[si].h;
+	strcpy(j->s.client, "saved");
+	strcpy(j->s.id, it->id);
+	{
+		YtItem copy = *it;   /* goes into the watch history too */
+		copy.meta = NULL;
+		hist_add(&copy);
+	}
+	on_streams(j);
+}
+
 static void item_menu(int idx, int x, int y)
 {
 	View *v = cur();
@@ -2395,6 +2811,11 @@ static void item_menu(int idx, int x, int y)
 		AppendMenuW(m, MF_STRING, C_FROMSTART, L"처음부터 재생");
 	} else AppendMenuW(m, MF_STRING, C_PLAY, L"재생");
 	if (v->kind == V_HIST) AppendMenuW(m, MF_STRING, C_DELHIST, L"기록에서 삭제");
+	if (v->kind == V_SAVED) {
+		int si = saved_find(it->id);
+		if (si >= 0 && g_sv[si].state == SV_FAIL) AppendMenuW(m, MF_STRING, C_SAVERETRY, L"다시 받기");
+		AppendMenuW(m, MF_STRING, C_SAVEDEL, L"저장한 영상 삭제");
+	} else if (saved_find(it->id) < 0) AppendMenuW(m, MF_STRING, C_SAVE, L"저장하기 (오프라인)");
 	if (it->chid[0]) {
 		if (v->kind != V_CHANNEL) AppendMenuW(m, MF_STRING, C_CHANNEL, L"채널 보기");
 		if (sub_index(it->chid) >= 0) AppendMenuW(m, MF_STRING, C_UNSUB, L"채널 구독 취소");
@@ -2983,7 +3404,7 @@ static void sort_menu(int x, int y)
 	for (i = 0; i < 6; i++) {
 		WCHAR wl[40];
 		const char *nm = sort_name(i);
-		if (i == 0) nm = v->kind == V_SUBS ? "기본순 (새 영상 먼저)" : v->kind == V_HIST ? "기본순 (최근 본 순)" : "기본순 (유튜브 순서)";
+		if (i == 0) nm = v->kind == V_SUBS ? "기본순 (새 영상 먼저)" : v->kind == V_HIST ? "기본순 (최근 본 순)" : v->kind == V_SAVED ? "기본순 (저장한 순)" : "기본순 (유튜브 순서)";
 		MultiByteToWideChar(CP_UTF8, 0, nm, -1, wl, 40);
 		AppendMenuW(m, MF_STRING | (v->sort == i ? MF_CHECKED : 0), M_SORT0 + i, wl);
 	}
@@ -3014,6 +3435,7 @@ static void activate_item(int idx, int on_channel)
 {
 	View *v = cur();
 	if (v->kind == V_MGR) { mgr_toggle(idx); return; }
+	if (v->kind == V_SAVED && idx >= 0 && idx < v->list.n) { saved_play(idx); return; }
 	if (idx == v->list.n) {
 		if (v->kind == V_SEARCH) start_search(NULL, 1);
 		else if (v->kind == V_CHANNEL) load_channel(v, 1);
@@ -3085,7 +3507,11 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 				int k;
 				sub_rects(cr.right, r3, &sr);
 				for (k = 0; k < 3; k++)
-					if (PtInRect(&r3[k], pt)) { if (v->kind == V_CHANNEL) chan_set_tab(v, k); else set_filter(v, k); }
+					if (PtInRect(&r3[k], pt)) {
+						if (v->kind == V_CHANNEL) chan_set_tab(v, k);
+						else if (v->kind == V_HIST || v->kind == V_SAVED) { if (g_hsub == k) scroll_top(); else { g_hsub = k; clamp_scroll(); InvalidateRect(h, NULL, FALSE); } }
+						else set_filter(v, k);
+					}
 				if (PtInRect(&sr, pt)) sort_menu(sr.right, sr.bottom);
 			} else if (v->kind == V_CHANNEL) {
 				if (PtInRect(&a, pt)) go_back();
@@ -3302,6 +3728,22 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 			if (cur() == &g_vmgr) { mgr_toggle(g_ctx_idx); return 0; }
 			open_video(g_ctx_idx);
 			return 0;
+		case C_SAVE:
+			if (g_ctx_idx >= 0 && g_ctx_idx < cur()->list.n) saved_add(&cur()->list.items[g_ctx_idx]);
+			return 0;
+		case C_SAVEDEL:
+			if (cur() == &g_vsaved && g_ctx_idx >= 0 && g_ctx_idx < g_vsaved.list.n) {
+				char id[16];
+				strcpy(id, g_vsaved.list.items[g_ctx_idx].id);
+				if (MessageBoxW(h, L"저장한 영상 파일을 지울까요?", APPNAME, MB_YESNO | MB_ICONQUESTION) == IDYES) saved_delete(id);
+			}
+			return 0;
+		case C_SAVERETRY:
+			if (cur() == &g_vsaved && g_ctx_idx >= 0 && g_ctx_idx < g_vsaved.list.n) {
+				int si = saved_find(g_vsaved.list.items[g_ctx_idx].id);
+				if (si >= 0) { g_sv[si].state = SV_QUEUED; g_sv[si].tries = 0; saved_save(); saved_refresh_item(si); SetEvent(g_dl_ev); }
+			}
+			return 0;
 		case C_DELHIST:
 			if (cur() == &g_vhist) { hist_remove(g_ctx_idx); clamp_scroll(); InvalidateRect(h, NULL, FALSE); }
 			return 0;
@@ -3339,6 +3781,9 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 	case WM_APP_SHORTS:
 		on_shorts_res((ShortsRes *)l);
 		return 0;
+	case WM_APP_DL:
+		on_dl_progress((int)w);
+		return 0;
 	case WM_APP_PART:
 		on_feed_part((FeedPart *)l);
 		return 0;
@@ -3375,6 +3820,8 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 		g_quit = 1;
 		SetEvent(g_thumb_ev);
 		SetEvent(g_shorts_ev);
+		g_dl_abort = 1;
+		SetEvent(g_dl_ev);
 		settings_save();
 		PostQuitMessage(0);
 		return 0;
@@ -3627,7 +4074,10 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, LPWSTR cmd, int show)
 	g_vsubs.uid = g_next_uid++;
 	g_vhist.kind = V_HIST;
 	g_vhist.uid = g_next_uid++;
+	g_vsaved.kind = V_SAVED;
+	g_vsaved.uid = g_next_uid++;
 	hist_load();
+	saved_load();
 	resume_load();
 	feed_load();
 	g_tab = g_vhist.list.n ? 2 : 0;   /* open on the watch history when there is one */
@@ -3647,6 +4097,11 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, LPWSTR cmd, int show)
 	g_shorts_ev = CreateEventW(NULL, FALSE, FALSE, NULL);
 	{
 		HANDLE th = CreateThread(NULL, 0x10000, shorts_thread, NULL, 0, NULL);
+		if (th) CloseHandle(th);
+	}
+	g_dl_ev = CreateEventW(NULL, FALSE, FALSE, NULL);
+	{
+		HANDLE th = CreateThread(NULL, 0x20000, dl_thread, NULL, THREAD_FLAGS, NULL);
 		if (th) CloseHandle(th);
 	}
 	T = g_dark ? &g_darkt : &g_light;

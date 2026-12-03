@@ -74,7 +74,19 @@ static DWORD WINAPI src_thread(LPVOID arg)
 
 	int active = 0, fails = 0;
 	LONG mygen;
+	FILE *lf = NULL;      /* a saved video: "file:<path>" */
 	if (!hs) { s->failed = 1; strcpy(s->err, "메모리 부족"); SetEvent(s->ev_data); return 0; }
+	if (!strncmp(s->url, "file:", 5)) {
+		WCHAR *wp = utf8_to_w(s->url + 5, -1, NULL);
+		lf = wp ? _wfopen(wp, L"rb") : NULL;
+		free(wp);
+		if (!lf) { s->failed = 1; strcpy(s->err, "저장한 파일을 열 수 없음 (메모리 카드를 확인하세요)"); SetEvent(s->ev_data); hs_free(hs); return 0; }
+		fseek(lf, 0, SEEK_END);
+		EnterCriticalSection(&s->cs);
+		s->size = ftell(lf);
+		LeaveCriticalSection(&s->cs);
+		tube_log("%s: local file, %ld bytes", s->name, s->size);
+	}
 	EnterCriticalSection(&s->cs);
 	mygen = s->gen;
 	LeaveCriticalSection(&s->cs);
@@ -106,6 +118,12 @@ static DWORD WINAPI src_thread(LPVOID arg)
 		space = s->cap - (s->hi - s->lo);
 		LeaveCriticalSection(&s->cs);
 		if (space <= 0) { WaitForSingleObject(s->ev_space, 300); continue; }
+		if (!active && lf) {
+			fseek(lf, pos, SEEK_SET);
+			active = 1;
+			req_len = s->size - pos;
+			resp_got = 0;
+		}
 		if (!active) {
 			long end = pos + s->chunk - 1;
 			int st;
@@ -156,7 +174,7 @@ static DWORD WINAPI src_thread(LPVOID arg)
 		n = s->cap - idx;
 		if (n > space) n = space;
 		if (n > 32768) n = 32768;
-		r = hs_read(hs, s->ring + idx, (int)n);
+		r = lf ? (int)fread(s->ring + idx, 1, (size_t)n, lf) : hs_read(hs, s->ring + idx, (int)n);
 		if (r > 0) {
 			EnterCriticalSection(&s->cs);
 			if (s->gen == mygen && s->restart_at < 0) {
@@ -193,6 +211,7 @@ static DWORD WINAPI src_thread(LPVOID arg)
 		}
 	}
 	hs_free(hs);
+	if (lf) fclose(lf);
 	return 0;
 }
 
