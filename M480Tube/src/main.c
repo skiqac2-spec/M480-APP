@@ -22,7 +22,7 @@
 
 #define APPNAME   L"M480Tube"
 #define PLAYCLASS L"M480TubePlayer"
-#define VERSION   "4.1"
+#define VERSION   "4.2"
 
 unsigned short *thumb_decode(const unsigned char *data, int len, int tw, int th);
 
@@ -168,6 +168,8 @@ static int g_pip, g_pip_hidden;      /* hidden: 1 left edge, 2 right edge */
 static int g_pip_again;              /* re-opening a stuck video that was in PiP */
 static RECT g_pip_rc;                /* last visible position */
 static int g_pip_down, g_pip_moved, g_pip_dx, g_pip_dy, g_pip_sx, g_pip_sy, g_pip_taps;
+static int g_pip_sizing;             /* dragging the size grip (bottom left) */
+static int g_pip_w;                  /* chosen width (0 = default), kept in the settings */
 #define PIP_HANDLE_W 18
 #define PIP_HANDLE_H 56
 static volatile int g_opening;
@@ -215,6 +217,7 @@ static void settings_load(void)
 		else if (!strncmp(line, "grid=", 5)) g_grid = atoi(line + 5);
 		else if (!strncmp(line, "dark=", 5)) g_dark = atoi(line + 5);
 		else if (!strncmp(line, "jp=", 3)) g_ime = atoi(line + 3);
+		else if (!strncmp(line, "pipw=", 5)) g_pip_w = atoi(line + 5);
 	}
 	fclose(f);
 	if (g_quality < 0 || g_quality > 2) g_quality = 0;
@@ -228,7 +231,7 @@ static void settings_save(void)
 	app_path(p, L"m480tube.ini");
 	f = _wfopen(p, L"wb");
 	if (!f) return;
-	fprintf(f, "quality=%d\r\norientation=%d\r\nstats=%d\r\ngrid=%d\r\ndark=%d\r\njp=%d\r\n", g_quality, g_start_ori, g_stats, g_grid, g_dark, g_ime);
+	fprintf(f, "quality=%d\r\norientation=%d\r\nstats=%d\r\ngrid=%d\r\ndark=%d\r\njp=%d\r\npipw=%d\r\n", g_quality, g_start_ori, g_stats, g_grid, g_dark, g_ime, g_pip_w);
 	fclose(f);
 }
 
@@ -1656,9 +1659,12 @@ static void pip_default_rect(RECT *r)
 	if (g_player) { player_src_size(g_player, &vw, &vh); if (vw <= 0 || vh <= 0) { vw = 16; vh = 9; } }
 	if (vw >= vh) {
 		w = (sw < sh ? sw : sh) * 62 / 100;
+		if (g_pip_w) w = g_pip_w;
 		h = w * vh / vw;
 	} else {
 		h = sh * 42 / 100;
+		if (g_pip_w) h = g_pip_w * 16 / 9;    /* Shorts: same 'size' as a landscape video of that width */
+		if (h > sh - 40) h = sh - 40;
 		w = h * vw / vh;
 	}
 	SetRect(r, wa.right - w - 3, wa.top + 3, wa.right - 3, wa.top + 3 + h);   /* top right */
@@ -1766,6 +1772,7 @@ static int pip_mouse(HWND h, UINT m, LPARAM l)
 		RECT cr;
 		GetClientRect(h, &cr);
 		if (!g_pip_hidden && pt.x >= cr.right - 22 && pt.y < 22) { PostMessageW(h, WM_CLOSE, 0, 0); return 1; }
+		g_pip_sizing = !g_pip_hidden && pt.x < 24 && pt.y >= cr.bottom - 24;
 		ClientToScreen(h, &pt);
 		g_pip_down = 1;
 		g_pip_moved = 0;
@@ -1782,6 +1789,22 @@ static int pip_mouse(HWND h, UINT m, LPARAM l)
 	if (m == WM_MOUSEMOVE) {
 		if (!g_pip_down || g_pip_hidden) return 1;
 		ClientToScreen(h, &pt);
+		if (g_pip_sizing) {
+			/* the top-right corner stays put; the video keeps its shape */
+			RECT wr;
+			int vw = 16, vh = 9, w, hh, sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+			GetWindowRect(h, &wr);
+			if (g_player) { player_src_size(g_player, &vw, &vh); if (vw <= 0 || vh <= 0) { vw = 16; vh = 9; } }
+			w = wr.right - pt.x;
+			if (w < 80) w = 80;
+			if (w > sw) w = sw;
+			hh = w * vh / vw;
+			if (hh > sh - 30) { hh = sh - 30; w = hh * vw / vh; }
+			if (abs(w - (wr.right - wr.left)) < 4) return 1;
+			g_pip_moved = 1;
+			SetWindowPos(h, HWND_TOPMOST, wr.right - w, wr.top, w, hh, SWP_NOACTIVATE);
+			return 1;
+		}
 		if (!g_pip_moved && abs(pt.x - g_pip_sx) < 6 && abs(pt.y - g_pip_sy) < 6) return 1;
 		g_pip_moved = 1;
 		SetWindowPos(h, HWND_TOPMOST, pt.x - g_pip_dx, pt.y - g_pip_dy, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
@@ -1792,6 +1815,18 @@ static int pip_mouse(HWND h, UINT m, LPARAM l)
 		g_pip_down = 0;
 		ReleaseCapture();
 		if (g_pip_hidden) { pip_show(); return 1; }
+		if (g_pip_sizing) {
+			RECT wr;
+			int vw = 16, vh = 9;
+			g_pip_sizing = 0;
+			GetWindowRect(h, &wr);
+			if (g_player) player_src_size(g_player, &vw, &vh);
+			/* remember as a landscape-equivalent width */
+			g_pip_w = (vw > 0 && vh > 0 && vw < vh) ? (wr.bottom - wr.top) * 9 / 16 : wr.right - wr.left;
+			settings_save();
+			pip_drop();
+			return 1;
+		}
 		if (g_pip_moved) { pip_drop(); return 1; }
 		/* tap: wait a moment to see if a second tap follows */
 		if (++g_pip_taps >= 2) { g_pip_taps = 0; KillTimer(h, TM_PIPTAP); pip_leave(); }

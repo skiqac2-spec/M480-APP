@@ -883,6 +883,15 @@ static void compose(Player *p)
 				fill(cdc, p->LW - 6 - k, 5 + k, p->LW - 4 - k, 6 + k, RGB(255, 255, 255));
 			}
 		}
+		{
+			/* size grip, bottom left: drag to make the window bigger / smaller */
+			int k;
+			fill(cdc, 0, p->LH - 20, 20, p->LH, RGB(40, 40, 40));
+			for (k = 0; k < 3; k++) {          /* three diagonal lines ◣ */
+				int n, len = 6 + k * 5;
+				for (n = 0; n < len; n += 2) fill(cdc, 3 + n, p->LH - 3 - len + n, 5 + n, p->LH - 1 - len + n, RGB(255, 255, 255));
+			}
+		}
 		if (p->paused || p->state != PS_PLAYING) {
 			int cx = p->LW / 2, cy = p->LH / 2;
 			fill(cdc, cx - 14, cy - 12, cx + 14, cy + 12, RGB(0, 0, 0));
