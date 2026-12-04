@@ -22,7 +22,7 @@
 
 #define APPNAME   L"M480Tube"
 #define PLAYCLASS L"M480TubePlayer"
-#define VERSION   "5.0"
+#define VERSION   "5.1"
 
 unsigned short *thumb_decode(const unsigned char *data, int len, int tw, int th);
 
@@ -130,9 +130,9 @@ static HANDLE g_thumb_ev;
 static volatile int g_quit;
 
 /* list layout */
-#define ROW_H 64
-#define LTW 96
-#define LTH 54
+#define ROW_H 74
+#define LTW 116
+#define LTH 65
 #define MORE_H 44
 
 /* subscriptions */
@@ -212,7 +212,7 @@ static void settings_load(void)
 	FILE *f;
 	char line[200];
 	int ui = 0;
-	g_grid = 2;                /* YouTube-style cards */
+	g_grid = 0;                /* YouTube-style compact rows */
 	app_path(p, L"m480tube.ini");
 	f = _wfopen(p, L"rb");
 	if (!f) return;
@@ -227,8 +227,8 @@ static void settings_load(void)
 		else if (!strncmp(line, "pipw=", 5)) g_pip_w = atoi(line + 5);
 	}
 	fclose(f);
-	if (ui < 2) g_grid = 2;    /* first run of the redesigned look: start on cards */
-	if (g_grid < 0 || g_grid > 2) g_grid = 2;
+	if (ui < 2) g_grid = 0;    /* first run of the redesigned look: compact rows fit this screen best */
+	if (g_grid < 0 || g_grid > 2) g_grid = 0;
 	if (g_quality < 0 || g_quality > 2) g_quality = 0;
 	if (g_start_ori < 0 || g_start_ori > 2) g_start_ori = ORI_LAND_LEFT;
 }
@@ -699,7 +699,8 @@ static int list_height(void)
 
 /* grid cell geometry for width w */
 static int grid_cols(void) { return g_grid == 2 ? 1 : 2; }
-#define CARD_TXT 66      /* card: text area under the picture */
+static int g_lh_b = 15, g_lh_s = 14;   /* line heights of the bold / small fonts */
+#define CARD_TXT (7 + 2 * g_lh_b + 2 + g_lh_s + 8)   /* card: text area under the picture */
 static void grid_geom(int w, int *cw, int *tw, int *th, int *ch)
 {
 	if (g_grid == 2) {
@@ -930,14 +931,14 @@ static int item_at(int x, int y, int *on_channel)
 		iy = ly - row * ch;
 		if (cols == 1) {
 			/* card: the round channel badge or the "channel · views" line */
-			if (v->kind != V_CHANNEL && iy >= th + 6 && (x < 42 || iy >= th + 8 + 34)) *on_channel = 1;
+			if (v->kind != V_CHANNEL && iy >= th + 6 && (x < 42 || iy >= th + 7 + 2 * g_lh_b)) *on_channel = 1;
 		} else if (iy >= th + 6 + 30 && iy < th + 6 + 30 + 16) *on_channel = 1;
 		return idx;
 	}
 	idx = ly / ROW_H;
 	if (idx < n) {
 		int iy = ly - idx * ROW_H;
-		if (x > LTW + 6 && iy >= 33 && iy < 50) *on_channel = 1;
+		if (x > LTW + 10 && iy >= 4 + 2 * g_lh_b) *on_channel = 1;
 		return idx;
 	}
 	if (idx == n && has_more_row(v)) return n;
@@ -955,7 +956,7 @@ static unsigned short *tc_get(const char *id)
 			return (g_tc[i].st == 2 && g_tc[i].w == g_tw && g_tc[i].h == g_th) ? g_tc[i].px : NULL;
 		}
 	}
-	for (i = 0; i < (g_grid == 2 ? 36 : TMAX); i++) {   /* cards: big pictures, keep fewer */
+	for (i = 0; i < (g_grid == 2 ? 24 : TMAX); i++) {   /* cards: big pictures, keep fewer */
 		if (!g_tc[i].st) { victim = i; break; }
 		if (g_tc[i].st != 1 && (victim < 0 || now - g_tc[i].used > oldest)) { victim = i; oldest = now - g_tc[i].used; }
 	}
@@ -2180,7 +2181,10 @@ static void paint_list(HDC dc, int w, int h)
 			if (v->kind != V_CHANNEL) draw_avatar(g_bbdc, it->channel, 8, cy + th + 9, 30);
 			SelectObject(g_bbdc, g_fontb);
 			SetTextColor(g_bbdc, T->fg);
-			SetRect(&r, tx0, cy + th + 7, w - 8, cy + th + 7 + 34);
+			{
+				/* exactly two lines, never a cut-off third */
+				SetRect(&r, tx0, cy + th + 7, w - 8, cy + th + 7 + 2 * g_lh_b);
+			}
 			text_u8(g_bbdc, it->title, &r, DT_LEFT | DT_WORDBREAK);
 			if (v->kind == V_CHANNEL) _snprintf(meta, sizeof meta, "%s", it->meta ? it->meta : "");
 			else if (it->channel && it->meta) _snprintf(meta, sizeof meta, "%s \xC2\xB7 %s", it->channel, it->meta);
@@ -2188,7 +2192,7 @@ static void paint_list(HDC dc, int w, int h)
 			meta[sizeof meta - 1] = 0;
 			SelectObject(g_bbdc, g_fonts);
 			SetTextColor(g_bbdc, (i == g_pressed && g_pressed_ch) ? T->morefg : T->sub);
-			SetRect(&r, tx0, cy + th + 7 + 35, w - 8, cy + th + 7 + 51);
+			SetRect(&r, tx0, cy + th + 7 + 2 * g_lh_b + 2, w - 8, cy + th + 7 + 2 * g_lh_b + 2 + g_lh_s);
 			text_u8(g_bbdc, meta, &r, DT_LEFT | DT_SINGLELINE | TXT_ELLIPSIS);
 		}
 		y = v->list.n * ch - v->scroll;
@@ -2229,25 +2233,33 @@ static void paint_list(HDC dc, int w, int h)
 			YtItem *it = &v->list.items[i];
 			RECT r;
 			unsigned short *px;
+			/* YouTube's compact row: picture on the left, title (2 lines) and "channel · views · when" */
+			char meta[400];
+			int tx0 = LTW + 14;
 			if (i == g_pressed) fill(g_bbdc, 0, y, w, y + ROW_H, T->press);
-			fill(g_bbdc, 4, y + 5, 4 + LTW, y + 5 + LTH, T->ph);
+			fill(g_bbdc, 6, y + 4, 6 + LTW, y + 4 + LTH, T->ph);
 			GDIFLUSH();
 			px = tc_get(it->id);
-			if (px) blit_thumb(px, 4, y + 5, LTW, LTH);
-			if (it->length) draw_length_badge(g_bbdc, it->length, 4 + LTW, y + 5 + LTH - 3);
-			draw_progress(g_bbdc, it, 4, y + 5, LTW, LTH);
+			if (px) blit_thumb(px, 6, y + 4, LTW, LTH);
+			/* round the picture's corners a little */
+			fill(g_bbdc, 6, y + 4, 8, y + 5, i == g_pressed ? T->press : T->bg); fill(g_bbdc, 6, y + 5, 7, y + 6, i == g_pressed ? T->press : T->bg);
+			fill(g_bbdc, 4 + LTW, y + 4, 6 + LTW, y + 5, i == g_pressed ? T->press : T->bg); fill(g_bbdc, 5 + LTW, y + 5, 6 + LTW, y + 6, i == g_pressed ? T->press : T->bg);
+			fill(g_bbdc, 6, y + 3 + LTH, 8, y + 4 + LTH, i == g_pressed ? T->press : T->bg); fill(g_bbdc, 6, y + 2 + LTH, 7, y + 3 + LTH, i == g_pressed ? T->press : T->bg);
+			fill(g_bbdc, 4 + LTW, y + 3 + LTH, 6 + LTW, y + 4 + LTH, i == g_pressed ? T->press : T->bg); fill(g_bbdc, 5 + LTW, y + 2 + LTH, 6 + LTW, y + 3 + LTH, i == g_pressed ? T->press : T->bg);
+			if (it->length) draw_length_badge(g_bbdc, it->length, 6 + LTW - 3, y + 4 + LTH - 3);
+			draw_progress(g_bbdc, it, 6, y + 4, LTW, LTH);
 			SelectObject(g_bbdc, g_fontb);
 			SetTextColor(g_bbdc, T->fg);
-			SetRect(&r, LTW + 10, y + 3, w - 3, y + 3 + 32);
+			SetRect(&r, tx0, y + 4, w - 6, y + 4 + 2 * g_lh_b);
 			text_u8(g_bbdc, it->title, &r, DT_LEFT | DT_WORDBREAK);
+			if (v->kind == V_CHANNEL) _snprintf(meta, sizeof meta, "%s", it->meta ? it->meta : "");
+			else if (it->channel && it->meta) _snprintf(meta, sizeof meta, "%s \xC2\xB7 %s", it->channel, it->meta);
+			else _snprintf(meta, sizeof meta, "%s", it->channel ? it->channel : (it->meta ? it->meta : ""));
+			meta[sizeof meta - 1] = 0;
 			SelectObject(g_bbdc, g_fonts);
 			SetTextColor(g_bbdc, (i == g_pressed && g_pressed_ch) ? T->morefg : T->sub);
-			SetRect(&r, LTW + 10, y + 35, w - 3, y + 49);
-			text_u8(g_bbdc, line2(v, it), &r, DT_LEFT | DT_SINGLELINE | TXT_ELLIPSIS);
-			SetTextColor(g_bbdc, T->sub);
-			SetRect(&r, LTW + 10, y + 48, w - 3, y + 62);
-			text_u8(g_bbdc, v->kind == V_CHANNEL ? "" : (it->meta ? it->meta : ""), &r, DT_LEFT | DT_SINGLELINE | TXT_ELLIPSIS);
-			fill(g_bbdc, 0, y + ROW_H - 1, w, y + ROW_H, T->sep);
+			SetRect(&r, tx0, y + 6 + 2 * g_lh_b, w - 6, y + 6 + 2 * g_lh_b + g_lh_s);
+			text_u8(g_bbdc, meta, &r, DT_LEFT | DT_SINGLELINE | TXT_ELLIPSIS);
 		}
 		if (has_more_row(v) && y < h && i >= v->list.n) paint_more_row(g_bbdc, v, y, w, ROW_H, g_pressed == v->list.n);
 	}
@@ -2406,10 +2418,14 @@ static void draw_logo(HDC dc, int x, int cy)
 {
 	int k;
 	RECT r;
-	fill_pill(dc, x, cy - 8, x + 24, cy + 8, RGB(255, 0, 0));
-	for (k = 0; k < 5; k++) fill(dc, x + 10 + k, cy - 4 + k, x + 11 + k, cy + 5 - k, RGB(255, 255, 255));
-	fill(dc, x + 6, cy + 8, x + 8, cy + 10, RGB(255, 0, 0));
-	fill(dc, x + 16, cy + 8, x + 18, cy + 10, RGB(255, 0, 0));
+	/* TV body with little feet and antennas, white "M" on it */
+	fill_pill(dc, x, cy - 7, x + 24, cy + 8, RGB(255, 0, 0));
+	fill(dc, x + 5, cy + 8, x + 7, cy + 10, RGB(255, 0, 0));
+	fill(dc, x + 17, cy + 8, x + 19, cy + 10, RGB(255, 0, 0));
+	for (k = 0; k < 3; k++) { fill(dc, x + 8 + k, cy - 10 + k, x + 9 + k, cy - 9 + k, RGB(255, 0, 0)); fill(dc, x + 15 - k, cy - 10 + k, x + 16 - k, cy - 9 + k, RGB(255, 0, 0)); }
+	fill(dc, x + 6, cy - 4, x + 8, cy + 5, RGB(255, 255, 255));
+	fill(dc, x + 16, cy - 4, x + 18, cy + 5, RGB(255, 255, 255));
+	for (k = 0; k < 4; k++) { fill(dc, x + 8 + k, cy - 3 + k, x + 9 + k, cy - 1 + k, RGB(255, 255, 255)); fill(dc, x + 15 - k, cy - 3 + k, x + 16 - k, cy - 1 + k, RGB(255, 255, 255)); }
 	SelectObject(dc, g_fontb);
 	SetTextColor(dc, T->fg);
 	SetRect(&r, x + 29, 0, x + 140, g_topbar);
@@ -2523,13 +2539,14 @@ static void paint_nav(HDC dc, int w, int bottom)
 	fill(dc, 0, bottom - g_nav_h, w, bottom - g_nav_h + 1, T->sep);
 	SetBkMode(dc, TRANSPARENT);
 	for (k = 0; k < 3; k++) {
-		int on = g_tab == g_nav_tab[k] && !g_nchan && !g_mgr, cx = (r[k].left + r[k].right) / 2, cy = r[k].top + 13;
+		int on = g_tab == g_nav_tab[k] && !g_nchan && !g_mgr, cx = (r[k].left + r[k].right) / 2;
+		int cy = r[k].top + (g_nav_h - g_lh_s - 2) / 2 + 1;
 		RECT t = r[k];
 		COLORREF c = T->fg;
 		if (k == 0) icon_home(dc, cx, cy, c, on);
 		else if (k == 1) icon_search(dc, cx, cy, c);
 		else icon_library(dc, cx, cy, c, on);
-		t.top += 24;
+		t.top = t.bottom - g_lh_s - 2;
 		SelectObject(dc, on ? g_fontb : g_fonts);
 		SetTextColor(dc, T->fg);
 		text_u8(dc, lab[k], &t, DT_CENTER | DT_TOP | DT_SINGLELINE);
@@ -2595,8 +2612,8 @@ static void show_menu(void)
 	AppendMenuW(q, MF_STRING | (g_quality == 0 ? MF_CHECKED : 0), M_Q240, L"240p (기본)");
 	AppendMenuW(q, MF_STRING | (g_quality == 1 ? MF_CHECKED : 0), M_Q144, L"144p (빠름)");
 	AppendMenuW(q, MF_STRING | (g_quality == 2 ? MF_CHECKED : 0), M_Q360, L"360p (느릴 수 있음)");
-	AppendMenuW(s, MF_STRING | (g_grid == 2 ? MF_CHECKED : 0), M_CARD, L"카드로 보기 (유튜브식)");
-	AppendMenuW(s, MF_STRING | (g_grid == 0 ? MF_CHECKED : 0), M_LIST, L"목록으로 보기");
+	AppendMenuW(s, MF_STRING | (g_grid == 0 ? MF_CHECKED : 0), M_LIST, L"목록으로 보기 (기본)");
+	AppendMenuW(s, MF_STRING | (g_grid == 2 ? MF_CHECKED : 0), M_CARD, L"큰 카드로 보기");
 	AppendMenuW(s, MF_STRING | (g_grid == 1 ? MF_CHECKED : 0), M_GRID, L"격자로 보기");
 	AppendMenuW(s, MF_SEPARATOR, 0, NULL);
 	AppendMenuW(s, MF_STRING | (g_dark ? MF_CHECKED : 0), M_DARK, L"다크 모드");
@@ -4118,6 +4135,7 @@ static void shot_window(const char *fn)
 	{
 		/* the edit control */
 		RECT er;
+		if (!IsWindowVisible(g_edit)) goto no_edit;
 		GetWindowRect(g_edit, &er);
 		MapWindowPoints(NULL, g_hwnd, (POINT *)&er, 2);
 		fill(mdc, er.left, er.top, er.right, er.bottom, T->editbg);
@@ -4130,6 +4148,7 @@ static void shot_window(const char *fn)
 			DrawTextW(mdc, t, n, &er, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 		}
 	}
+no_edit:
 	GdiFlush();
 	dump_bmp(fn, bits, cr.right, cr.bottom, ((cr.right * 2 + 3) & ~3) / 2);
 	SelectObject(mdc, old);
@@ -4328,6 +4347,10 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, LPWSTR cmd, int show)
 	g_tab = g_vhist.list.n ? 2 : 0;   /* open on the watch history when there is one */
 
 	memset(&lf, 0, sizeof lf);
+#ifndef _WIN32_WCE
+	/* desktop screenshots: a Korean font close to the phone's */
+	if (getenv("M480TUBE_FONT")) MultiByteToWideChar(CP_UTF8, 0, getenv("M480TUBE_FONT"), -1, lf.lfFaceName, 32);
+#endif
 	lf.lfHeight = -14;
 	lf.lfQuality = 5;
 	g_font = CreateFontIndirectW(&lf);
@@ -4337,6 +4360,17 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, LPWSTR cmd, int show)
 	lf.lfWeight = FW_NORMAL;
 	lf.lfHeight = -12;
 	g_fonts = CreateFontIndirectW(&lf);
+	{
+		HDC sdc = GetDC(NULL);
+		TEXTMETRICW tm;
+		HFONT of = (HFONT)SelectObject(sdc, g_fontb);
+		if (GetTextMetricsW(sdc, &tm)) g_lh_b = tm.tmHeight;
+		SelectObject(sdc, g_fonts);
+		if (GetTextMetricsW(sdc, &tm)) g_lh_s = tm.tmHeight;
+		SelectObject(sdc, of);
+		ReleaseDC(NULL, sdc);
+		if (g_lh_s + 26 > g_nav_h) g_nav_h = g_lh_s + 26;
+	}
 
 	g_thumb_ev = CreateEventW(NULL, FALSE, FALSE, NULL);
 	g_shorts_ev = CreateEventW(NULL, FALSE, FALSE, NULL);
