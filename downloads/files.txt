@@ -13,11 +13,11 @@ M480Radio/README.txt	4475	사용 설명서
 M480Poker/BlindPoker.exe	65536	게임 실행 파일 (아무 폴더에서 바로 실행)
 M480Poker/BlindPoker.cab	36136	설치 파일 (시작 메뉴 바로 가기 'Blind Poker')
 ../M480Poker/README.txt	5049	규칙·조작·설정 설명서	M480Poker/README.txt
-@M480Novel	M480 노벨 엔진 1.1 (비주얼노벨 + 드래곤퀘스트식 전투, 그림·스크립트 바꿔 쓰기)	2026-12-05 1.1: 배경음악 루프 구간(인트로 후 반복), 이름표 빈칸(+) 지원
-M480Novel/M480Novel.exe	150016	엔진 실행 파일 (게임 폴더와 함께 저장 카드에)
-M480Novel/M480Novel.cab	87325	설치 파일 (시작 메뉴 바로 가기)
+@M480Novel	M480 노벨 엔진 1.2 (비주얼노벨 + 드래곤퀘스트식 전투, 그림·스크립트 바꿔 쓰기)	2026-12-05 1.2: 대사 음성(@음성, 설정에 음성 크기), 배경음악 루프 구간, 이름표 빈칸(+)
+M480Novel/M480Novel.exe	151552	엔진 실행 파일 (게임 폴더와 함께 저장 카드에)
+M480Novel/M480Novel.cab	88211	설치 파일 (시작 메뉴 바로 가기)
 ../M480Novel/README.txt	2495	사용 설명서 (조작·저장)	M480Novel/README.txt
-../M480Novel/만들기 안내.txt	9706	내 게임 만드는 법 (그림 규격·스크립트 명령)	M480Novel/만들기 안내.txt
+../M480Novel/만들기 안내.txt	10007	내 게임 만드는 법 (그림 규격·스크립트 명령)	M480Novel/만들기 안내.txt
 ../M480Novel/sample/games/starshard/game.txt	969	샘플: 게임 설정	M480Novel/games/starshard/game.txt
 ../M480Novel/sample/games/starshard/bg/title.jpg	16374	샘플: 배경 그림	M480Novel/games/starshard/bg/title.jpg
 ../M480Novel/sample/games/starshard/bg/깊은숲.jpg	12848	샘플: 배경 그림	M480Novel/games/starshard/bg/깊은숲.jpg
