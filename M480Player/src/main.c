@@ -596,25 +596,61 @@ static Item *list_add(List *l)
 /* ---- M480Tube saved videos ---- */
 typedef struct { char id[16]; int state; long vsize, asize, dur; int aitag; char *title, *channel, *length; } TubeSaved;
 
+/* folders holding m480tube_saved.txt, searched once (M480Tube may have been run from anywhere) */
+#define MAXAPP 12
+static WCHAR g_tapp[MAXAPP][MAX_PATH];
+static int g_ntapp = -1;
+
+static void add_app(const WCHAR *d)
+{
+	int i;
+	if (g_ntapp >= MAXAPP) return;
+	for (i = 0; i < g_ntapp; i++) if (!_wcsicmp(g_tapp[i], d)) return;
+	wcsncpy(g_tapp[g_ntapp], d, MAX_PATH - 1);
+	g_tapp[g_ntapp][MAX_PATH - 1] = 0;
+	g_ntapp++;
+}
+
+static void scan_index(const WCHAR *dir, int depth)
+{
+	WCHAR p[MAX_PATH];
+	WIN32_FIND_DATAW fd;
+	HANDLE h;
+	_snwprintf(p, MAX_PATH, L"%s\\m480tube_saved.txt", dir);
+	if (file_exists(p)) add_app(dir);
+	if (depth <= 0) return;
+	_snwprintf(p, MAX_PATH, L"%s\\*", dir);
+	h = FindFirstFileW(p, &fd);
+	if (h == INVALID_HANDLE_VALUE) return;
+	do {
+		WCHAR sub[MAX_PATH];
+		if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == L'.') continue;
+		if (!_wcsicmp(fd.cFileName, L"saved") || !_wcsicmp(fd.cFileName, L"Windows")) continue;
+		_snwprintf(sub, MAX_PATH, L"%s\\%s", dir, fd.cFileName);
+		scan_index(sub, depth - 1);
+	} while (FindNextFileW(h, &fd));
+	FindClose(h);
+}
+
 static void tube_dirs(WCHAR app[][MAX_PATH], int *napp, WCHAR saved[][MAX_PATH], int *nsaved)
 {
 	WCHAR cards[6][MAX_PATH], me[MAX_PATH], *s;
 	int nc = find_cards(cards, 6), i, k;
-	*napp = *nsaved = 0;
-	/* where M480Tube may be installed / copied */
-	wcscpy(app[(*napp)++], L"\\Program Files\\M480Tube");
-	for (i = 0; i < nc; i++) {
-		_snwprintf(app[(*napp)++], MAX_PATH, L"%s\\Program Files\\M480Tube", cards[i]);
-		_snwprintf(app[(*napp)++], MAX_PATH, L"%s\\M480Tube", cards[i]);
+	if (g_ntapp < 0) {
+		g_ntapp = 0;
+		/* where M480Tube may be installed / copied */
+		add_app(L"\\Program Files\\M480Tube");
+		app_path(me, L"");
+		if ((s = wcsrchr(me, L'\\')) && s > me) *s = 0;             /* our folder */
+		scan_index(me, 0);
+		if ((s = wcsrchr(me, L'\\')) && s > me) { *s = 0; scan_index(me, 1); }   /* next to us */
+		scan_index(L"\\My Documents", 2);
+		for (i = 0; i < nc; i++) scan_index(cards[i], 3);
 	}
-	app_path(me, L"");
-	if ((s = wcsrchr(me, L'\\')) && s > me) *s = 0;             /* our folder */
-	_snwprintf(app[(*napp)++], MAX_PATH, L"%s", me);
-	if ((s = wcsrchr(me, L'\\')) && s > me) {                     /* a sibling M480Tube folder */
-		*s = 0;
-		_snwprintf(app[(*napp)++], MAX_PATH, L"%s\\M480Tube", me);
-	}
-	/* where it puts the files: the memory card, or the app folder when there is none */
+	*napp = g_ntapp;
+	for (i = 0; i < g_ntapp; i++) wcscpy(app[i], g_tapp[i]);
+	/* where it puts the files: the memory card, or its own folder when there is none */
+	*nsaved = 0;
 	for (i = 0; i < nc; i++) _snwprintf(saved[(*nsaved)++], MAX_PATH, L"%s\\M480Tube\\saved", cards[i]);
 	for (i = 0; i < *napp; i++) {
 		int dup = 0;
@@ -628,7 +664,7 @@ static void tube_dirs(WCHAR app[][MAX_PATH], int *napp, WCHAR saved[][MAX_PATH],
 static void yt_load(void)
 {
 	List *l = &g_list[TAB_YT];
-	WCHAR app[12][MAX_PATH], saved[24][MAX_PATH], p[MAX_PATH];
+	WCHAR app[MAXAPP][MAX_PATH], saved[MAXAPP + 8][MAX_PATH], p[MAX_PATH];
 	int napp, nsaved, i, k, nts = 0;
 	TubeSaved *ts = NULL;
 	char line[2048];
@@ -2056,7 +2092,7 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 		case M_STATS: g_stats = !g_stats; break;
 		case M_ASSOC: assoc(1); break;
 		case M_UNASSOC: assoc(0); break;
-		case M_REFRESH: load_tab(g_tab); InvalidateRect(h, NULL, FALSE); break;
+		case M_REFRESH: g_ntapp = -1; load_tab(g_tab); InvalidateRect(h, NULL, FALSE); break;
 		case M_ABOUT: about(); break;
 		case M_EXIT: DestroyWindow(h); return 0;
 		case M_NEXT + 1000:   /* next file of the play list */

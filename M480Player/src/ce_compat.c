@@ -9,7 +9,7 @@
 double sin(double); double cos(double); double atan(double); double atan2(double, double);
 double exp(double); double log(double); double log10(double); double pow(double, double);
 double floor(double); double ceil(double); double fabs(double); double sqrt(double);
-double ldexp(double, int); double _copysign(double, double);
+double _copysign(double, double);
 
 int ce_errno;
 
@@ -19,6 +19,9 @@ double copysign(double x, double y) { return _copysign(x, y); }
 double exp2(double x) { return pow(2.0, x); }
 float exp2f(float x) { return (float)pow(2.0, x); }
 float floorf(float x) { return (float)floor(x); }
+/* not exported by every Windows Mobile coredll: keep them out of the import table */
+float sqrtf(float x) { return (float)sqrt(x); }
+double ldexp(double x, int e) { return x * pow(2.0, e); }
 float ceilf(float x) { return (float)ceil(x); }
 float sinf(float x) { return (float)sin(x); }
 float cosf(float x) { return (float)cos(x); }
