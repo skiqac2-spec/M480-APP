@@ -973,6 +973,32 @@ static int streams_round(const char *id, int quality, int first_client, YtStream
 
 /* YouTube's "confirm you're not a bot" check is often random per request:
    when every client got it, wait a moment and go round once more with fresh visitorData */
+/* "made for kids" videos: the VR/visionOS players refuse them ("동영상을 볼 수 없습니다").
+   The YouTube Kids app's player does answer, but its media links need a proof-of-origin
+   token this phone can't make, so all we can do is say clearly what is going on. */
+static int is_kids_video(const char *id, NetCtl *ctl)
+{
+	char body[600];
+	HttpResp r;
+	NetCtl c;
+	int kids = 0;
+	memset(&c, 0, sizeof c);
+	if (ctl) c = *ctl;
+	c.ua = "com.google.android.apps.youtube.kids/10.11.1 (Linux; U; Android 11) gzip";
+	c.hdrs = "X-YouTube-Client-Name: 31\r\nX-YouTube-Client-Version: 10.11.1\r\n";
+	_snprintf(body, sizeof body, "{\"context\":{\"client\":{\"clientName\":\"ANDROID_KIDS\",\"clientVersion\":\"10.11.1\","
+	          "\"androidSdkVersion\":30,\"osName\":\"Android\",\"osVersion\":\"11\",\"hl\":\"ko\",\"gl\":\"KR\"}},\"videoId\":\"%s\"}", id);
+	body[sizeof body - 1] = 0;
+	if (http_request("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", "POST", body, (int)strlen(body),
+	                 "application/json", NULL, &r, &c, 512 * 1024) && r.status == 200 && r.body.p) {
+		const char *ps = strstr(r.body.p, "\"playabilityStatus\"");
+		static const char ok[] = "\"playabilityStatus\":{\"status\":\"OK\"";
+		if (ps && !strncmp(ps, ok, sizeof ok - 1)) kids = 1;
+	}
+	http_resp_free(&r);
+	return kids;
+}
+
 int yt_streams_from(const char *id, int quality, int first_client, YtStreams *out, NetCtl *ctl)
 {
 	int r = streams_round(id, quality, first_client, out, ctl, 0);
@@ -981,6 +1007,12 @@ int yt_streams_from(const char *id, int quality, int first_client, YtStreams *ou
 		Sleep(1500);
 		yt_streams_free(out);
 		r = streams_round(id, quality, first_client, out, ctl, 1);
+	}
+	if (!r && !(ctl && ctl->abort) && !strstr(out->err, "\xEB\xB4\x87") && is_kids_video(id, ctl)) {
+		tube_log("%s: made for kids - not playable with these clients", id);
+		_snprintf(out->err, sizeof out->err, "아동용으로 지정된 영상이라 재생할 수 없습니다. "
+		          "유튜브가 아동용 영상은 공식 앱에서만 열리게 막아 두었습니다.");
+		out->err[sizeof out->err - 1] = 0;
 	}
 	return r;
 }
