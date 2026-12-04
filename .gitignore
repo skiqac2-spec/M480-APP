@@ -56,3 +56,9 @@ M480Radio/build/
 M480Radio/out/
 M480Radio/M480Radio.exe
 M480Radio/hosttest
+M480Player/build/
+M480Player/ffmpeg-ce/
+M480Player/ffmpeg-win/
+M480Player/ffmpeg-host/
+M480Player/out/
+M480Player/test/media/

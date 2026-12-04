@@ -11,6 +11,7 @@ M480Web 브라우저의 **내 파일함**(홈 화면 또는 메뉴 ≡)에서 �
 | `M480Web/` | TLS 1.2 웹 브라우저 소스 (BearSSL 내장) |
 | `AbyssLabyrinth/` | 심연의 미궁 (1인칭 던전 RPG) 소스·데이터 |
 | `M480Tube/` | 유튜브 뷰어 (240p, FFmpeg h264/aac 디코딩) 소스 + 원격 연결 설정 `m480tube_config.txt` |
+| `M480Player/` | 동영상 플레이어 (M480Tube 저장 영상 오프라인 재생, 폴더 탐색, 거의 모든 코덱·형식, 영상 비율·화면 방향 자동, PIP, 이어 보기, 파일 연결) |
 | `M480Music/` | 안 깨지는 뮤직 플레이어 소스 (MP3/WAV, 22kHz 출력·리미터·자동 음질 하향) |
 | `D2M480/` | 디아블로2 이식판 (정품 데이터 사용) — PC용 데이터 변환기 `D2M480/converter/D2M480_Converter.html`, 엔진은 다음 단계 |
 | `M480Comic/` | 만화/이미지 뷰어 소스 (SD카드 만화책 ZIP·CBZ·RAR·CBR·7Z·그림 폴더, 주소 입력 → 이미지만 화면 맞춤, 인증서 오류 무시, WebP 지원, 네트워크는 M480Web 코드 공유) |
@@ -36,6 +37,7 @@ M480Web 브라우저의 **내 파일함**(홈 화면 또는 메뉴 ≡)에서 �
 - M480Web: `cd M480Web && make ce` (cegcc `/opt/cegcc` 필요), PC 테스트판 `make win`
 - AbyssLabyrinth: Actions 탭의 빌드 결과 또는 `make wm`
 - M480Tube: Actions 탭의 빌드 결과, 또는 `./build_ffmpeg.sh ce && make ce` (PC 테스트판 `./build_ffmpeg.sh win && make win`)
+- M480Player: `cd M480Player && ./build_ffmpeg.sh ce && make ce` (cegcc 필요) — Actions 탭에서 exe·cab 자동 빌드, downloads/ 자동 반영. PC 디코딩 시험 `./build_ffmpeg.sh host && make test`
 - M480Music: `cd M480Music && make` (cegcc 필요) — Actions 탭에서 exe·cab 자동 빌드
 - M480Emu: `cd M480Emu && ./build.sh && ./package.sh` (cegcc 필요, 코어 소스 자동 다운로드) — Actions 탭에서 cab·zip 자동 빌드
 - M480Home: `cd M480Home && make` (cegcc 필요) — Actions 탭에서 exe·cab 자동 빌드

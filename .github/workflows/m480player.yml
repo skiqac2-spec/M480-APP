@@ -1,0 +1,96 @@
+name: M480Player (WM6.1)
+
+on:
+  push:
+    paths:
+      - 'M480Player/**'
+      - '.github/workflows/m480player.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: M480Player
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache cegcc toolchain
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: /opt/cegcc
+          key: cegcc-arm-mingw32ce-v1
+
+      - name: Build cegcc toolchain (first run only, ~40-60 min)
+        if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: /tmp
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential flex bison texinfo libgmp-dev libmpfr-dev libmpc-dev zlib1g-dev
+          git clone --depth 1 https://github.com/MaxKellermann/cegcc-build /tmp/cegcc-build
+          cd /tmp/cegcc-build
+          git submodule update --init --depth 1
+          sed -i 's/^\t--disable-werror$/\t--disable-werror --disable-gdb --disable-gdbserver --disable-sim --disable-gprofng/' build.sh
+          mkdir -p /tmp/cegcc-out && cd /tmp/cegcc-out
+          sudo mkdir -p /opt/cegcc && sudo chown $USER /opt/cegcc
+          /tmp/cegcc-build/build.sh --prefix=/opt/cegcc -j 4
+
+      - name: Cache FFmpeg (WinCE, all codecs)
+        id: ffcache
+        uses: actions/cache@v4
+        with:
+          path: M480Player/ffmpeg-ce
+          key: ffmpeg-ce-player-${{ hashFiles('M480Player/build_ffmpeg.sh') }}
+
+      - name: Build FFmpeg (WinCE)
+        if: steps.ffcache.outputs.cache-hit != 'true'
+        run: |
+          export PATH=/opt/cegcc/bin:$PATH
+          ./build_ffmpeg.sh ce 2>&1 | grep -v "^CC\|^AR\|^INSTALL" || true
+          test -f ffmpeg-ce/lib/libavcodec.a
+
+      - name: Build M480Player + CAB
+        run: |
+          sudo apt-get install -y gcab
+          export PATH=/opt/cegcc/bin:$PATH
+          make ce
+          mkdir -p out
+          cp build/M480Player.exe README.txt _setup.xml out/
+          cd out && gcab -c -z M480Player.cab _setup.xml M480Player.exe README.txt && rm _setup.xml
+          ls -la
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: M480Player
+          path: M480Player/out/*
+
+      - name: Put the build into downloads/ (phone download list)
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p downloads/M480Player
+          cp M480Player/out/M480Player.cab M480Player/out/M480Player.exe M480Player/out/README.txt downloads/M480Player/
+          # first build: put it at the top of the phone's download list
+          grep -q "^@M480Player" downloads/files.in || python3 - <<'PY'
+          p = "downloads/files.in"
+          lines = open(p, encoding="utf-8").read().split("\n")
+          i = 0
+          while i < len(lines) and lines[i].startswith("#"):
+              i += 1
+          lines[i:i] = ["@M480Player\tM480 플레이어 1.0 (동영상: 유튜브 저장 영상 오프라인 재생·모든 코덱·비율 자동·PIP)\t2026-12-04 새로 나옴",
+                        "M480Player/M480Player.cab\t-\t설치 파일 - 누르면 설치",
+                        "M480Player/M480Player.exe\t-\t설치 없이 쓰는 실행 파일",
+                        "M480Player/README.txt\t-\t사용 설명서"]
+          open(p, "w", encoding="utf-8", newline="\n").write("\n".join(lines))
+          PY
+          python3 tools/update_manifest.py
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git add downloads/M480Player downloads/files.txt downloads/files.in
+          git commit -m "downloads: M480Player build" || exit 0
+          for i in 1 2 3; do git pull --rebase origin main && git push origin HEAD:main && break; sleep 5; done
