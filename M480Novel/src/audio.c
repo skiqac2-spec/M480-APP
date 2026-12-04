@@ -2,13 +2,15 @@
 #include "nv.h"
 #include <stdlib.h>
 
-typedef struct { int rate, ch, bits; long off, len; } WavInfo;
+typedef struct { int rate, ch, bits; long off, len, loop; } WavInfo;   /* loop = 되풀이 시작 (data 안 바이트) */
 
 static int wav_parse(void *f, WavInfo *wi)
 {
     u8 h[12], ck[8];
     long pos = 12, fs = plat_fsize(f);
     int gotfmt = 0;
+    long loopf = 0;
+    wi->loop = 0;
     if (plat_fread(f, h, 12) != 12 || memcmp(h, "RIFF", 4) || memcmp(h + 8, "WAVE", 4)) return 0;
     while (pos + 8 <= fs) {
         u32 sz;
@@ -23,10 +25,19 @@ static int wav_parse(void *f, WavInfo *wi)
             wi->rate = fm[4] | (fm[5] << 8) | (fm[6] << 16) | (fm[7] << 24);
             wi->bits = fm[14] | (fm[15] << 8);
             gotfmt = 1;
+        } else if (!memcmp(ck, "smpl", 4) && sz >= 36 + 24) {
+            /* 'smpl' 청크: 첫 번째 루프의 시작 위치(프레임) -> 곡이 끝나면 여기로 돌아감 (인트로 + 반복 구간) */
+            u8 sm[60];
+            if (plat_fread(f, sm, 60) == 60 && (sm[28] | (sm[29] << 8)) >= 1)
+                loopf = sm[44] | (sm[45] << 8) | (sm[46] << 16) | ((long)sm[47] << 24);
         } else if (!memcmp(ck, "data", 4)) {
             wi->off = pos + 8;
             wi->len = (long)sz;
             if (wi->off + wi->len > fs) wi->len = fs - wi->off;
+            if (gotfmt && loopf > 0) {
+                wi->loop = loopf * wi->ch * (wi->bits / 8);
+                if (wi->loop >= wi->len) wi->loop = 0;
+            }
             return gotfmt && (wi->bits == 8 || wi->bits == 16) && wi->ch >= 1 && wi->ch <= 2 && wi->rate >= 4000 && wi->rate <= 96000;
         }
         pos += 8 + sz + (sz & 1);
@@ -68,7 +79,7 @@ static int bgm_read(short *dst, int frames)
     while (got < frames) {
         int want = frames - got, n;
         long left = (bw.len - bpos) / fsz;
-        if (left <= 0) { bpos = 0; plat_fseek(bf, bw.off); left = bw.len / fsz; if (left <= 0) return 0; }
+        if (left <= 0) { bpos = bw.loop; plat_fseek(bf, bw.off + bw.loop); left = (bw.len - bw.loop) / fsz; if (left <= 0) return 0; }
         if (want > left) want = (int)left;
         n = plat_fread(bf, braw, want * fsz) / fsz;
         if (n <= 0) { bpos = bw.len; continue; }

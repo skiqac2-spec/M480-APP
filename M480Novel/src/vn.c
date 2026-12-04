@@ -53,6 +53,11 @@ void log_add(const wchar_t *name, const wchar_t *s)
     lg_t[i] = (wchar_t *)malloc(n * sizeof(wchar_t));
     if (lg_t[i]) w_cpy(lg_t[i], s, n);
     w_cpy(lg_n[i], name ? name : L"", NAMEMAX);
+    {   /* 기록에도 화면 이름표와 같은 이름으로 */
+        wchar_t *u = wcschr(lg_n[i], '_');
+        if (u && u > lg_n[i]) *u = 0;
+        for (u = lg_n[i]; *u; u++) if (*u == '+') *u = ' ';
+    }
     lg_head = (lg_head + 1) % NLOG;
     if (lg_cnt < NLOG) lg_cnt++;
 }
@@ -735,6 +740,7 @@ void vn_render(void)
             w_cpy(dn, tname, NAMEMAX);
             u = wcschr(dn, '_');          /* '루미_변신' -> '루미' 로 보이기 */
             if (u && u > dn) *u = 0;
+            for (u = dn; *u; u++) if (*u == '+') *u = ' ';   /* '퍼플+하트' -> '퍼플 하트' (폴더 이름엔 빈칸 대신 +) */
             nw = textw(dn, T_MID) + 18;
             win(8, by - 21, nw, 22);
             text(8 + nw / 2, by - 18, dn, ui_name, T_CENTER | T_MID | T_SHADOW);
