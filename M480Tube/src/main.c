@@ -22,7 +22,7 @@
 
 #define APPNAME   L"M480Tube"
 #define PLAYCLASS L"M480TubePlayer"
-#define VERSION   "4.3"
+#define VERSION   "5.0"
 
 unsigned short *thumb_decode(const unsigned char *data, int len, int tw, int th);
 
@@ -55,7 +55,7 @@ unsigned short *thumb_decode(const unsigned char *data, int len, int tw, int th)
 enum {
 	M_Q240 = 1000, M_Q144, M_Q360, M_ORI_P, M_ORI_L, M_STATS, M_LIST, M_GRID, M_DARK,
 	M_IMPORT, M_UPDATE, M_SELFTEST, M_ABOUT, M_EXIT,
-	M_CLEARHIST, M_SUBMGR,
+	M_CLEARHIST, M_SUBMGR, M_CARD,
 	M_SORT0 = 1050, M_SORT1, M_SORT2, M_SORT3, M_SORT4, M_SORT5,
 	C_PLAY = 1100, C_CHANNEL, C_SUB, C_UNSUB, C_DELHIST, C_MGR_UNSUB, C_FROMSTART, C_SAVE, C_SAVEDEL, C_SAVERETRY
 };
@@ -64,15 +64,16 @@ enum {
 typedef struct {
 	COLORREF bg, fg, sub, sep, press, bar, barbtn, bartxt, tabbg, tabsel, tabfg, stbg, stfg, ph, morebg, morefg, editbg, editfg;
 } Theme;
+/* colours close to the YouTube app */
 static const Theme g_light = {
-	RGB(255,255,255), RGB(10,10,10), RGB(100,100,100), RGB(225,225,225), RGB(220,230,255),
-	RGB(200,20,20), RGB(150,10,10), RGB(255,255,255), RGB(245,245,245), RGB(200,20,20), RGB(70,70,70),
-	RGB(235,235,235), RGB(60,60,60), RGB(200,200,200), RGB(245,245,245), RGB(30,80,200), RGB(255,255,255), RGB(0,0,0)
+	RGB(255,255,255), RGB(15,15,15), RGB(96,96,96), RGB(229,229,229), RGB(229,229,229),
+	RGB(255,255,255), RGB(255,0,0), RGB(15,15,15), RGB(255,255,255), RGB(15,15,15), RGB(15,15,15),
+	RGB(255,255,255), RGB(96,96,96), RGB(242,242,242), RGB(255,255,255), RGB(6,95,212), RGB(242,242,242), RGB(15,15,15)
 };
 static const Theme g_darkt = {
-	RGB(18,18,18), RGB(235,235,235), RGB(160,160,160), RGB(48,48,48), RGB(55,65,90),
-	RGB(33,33,33), RGB(200,25,25), RGB(255,255,255), RGB(26,26,26), RGB(235,45,45), RGB(200,200,200),
-	RGB(28,28,28), RGB(170,170,170), RGB(55,55,55), RGB(30,30,30), RGB(120,170,255), RGB(50,50,50), RGB(240,240,240)
+	RGB(15,15,15), RGB(241,241,241), RGB(170,170,170), RGB(39,39,39), RGB(39,39,39),
+	RGB(15,15,15), RGB(255,0,0), RGB(241,241,241), RGB(15,15,15), RGB(241,241,241), RGB(241,241,241),
+	RGB(15,15,15), RGB(170,170,170), RGB(39,39,39), RGB(15,15,15), RGB(62,166,255), RGB(33,33,33), RGB(241,241,241)
 };
 static const Theme *T = &g_light;
 static HBRUSH g_editbr;
@@ -101,6 +102,7 @@ static int g_hsub;         /* history tab: 0 watch history, 1 saved videos */
 static int g_mgr;          /* subscription manager open */
 static void apply_sort(View *v);
 static void number_items(View *v, int from);
+static void sync_edit(void);
 static void view_unfilter(View *v);
 static void view_refilter(View *v);
 static void maybe_load_more(void);
@@ -118,7 +120,7 @@ static HINSTANCE g_inst;
 static HWND g_hwnd, g_edit, g_play_hwnd;
 static WNDPROC g_edit_proc;
 static HFONT g_font, g_fontb, g_fonts;
-static int g_topbar = 32, g_tabbar = 26, g_status_h = 18;
+static int g_topbar = 34, g_tabbar = 28, g_status_h = 16, g_nav_h = 40;   /* app bar, chips row, status line, bottom navigation */
 static char g_status[300];
 
 static int g_quality = 0, g_start_ori = ORI_LAND_LEFT, g_stats = 1, g_grid = 0, g_dark = 0, g_ime = 0;
@@ -209,6 +211,8 @@ static void settings_load(void)
 	WCHAR p[MAX_PATH];
 	FILE *f;
 	char line[200];
+	int ui = 0;
+	g_grid = 2;                /* YouTube-style cards */
 	app_path(p, L"m480tube.ini");
 	f = _wfopen(p, L"rb");
 	if (!f) return;
@@ -217,11 +221,14 @@ static void settings_load(void)
 		else if (!strncmp(line, "orientation=", 12)) g_start_ori = atoi(line + 12);
 		else if (!strncmp(line, "stats=", 6)) g_stats = atoi(line + 6);
 		else if (!strncmp(line, "grid=", 5)) g_grid = atoi(line + 5);
+		else if (!strncmp(line, "ui=", 3)) ui = atoi(line + 3);
 		else if (!strncmp(line, "dark=", 5)) g_dark = atoi(line + 5);
 		else if (!strncmp(line, "jp=", 3)) g_ime = atoi(line + 3);
 		else if (!strncmp(line, "pipw=", 5)) g_pip_w = atoi(line + 5);
 	}
 	fclose(f);
+	if (ui < 2) g_grid = 2;    /* first run of the redesigned look: start on cards */
+	if (g_grid < 0 || g_grid > 2) g_grid = 2;
 	if (g_quality < 0 || g_quality > 2) g_quality = 0;
 	if (g_start_ori < 0 || g_start_ori > 2) g_start_ori = ORI_LAND_LEFT;
 }
@@ -233,7 +240,7 @@ static void settings_save(void)
 	app_path(p, L"m480tube.ini");
 	f = _wfopen(p, L"wb");
 	if (!f) return;
-	fprintf(f, "quality=%d\r\norientation=%d\r\nstats=%d\r\ngrid=%d\r\ndark=%d\r\njp=%d\r\npipw=%d\r\n", g_quality, g_start_ori, g_stats, g_grid, g_dark, g_ime, g_pip_w);
+	fprintf(f, "quality=%d\r\norientation=%d\r\nstats=%d\r\ngrid=%d\r\ndark=%d\r\njp=%d\r\npipw=%d\r\nui=2\r\n", g_quality, g_start_ori, g_stats, g_grid, g_dark, g_ime, g_pip_w);
 	fclose(f);
 }
 
@@ -624,6 +631,7 @@ static void status_set(const char *s)
 	strncpy(g_status, s, sizeof g_status - 1);
 	g_status[sizeof g_status - 1] = 0;
 	GetClientRect(g_hwnd, &r);
+	r.bottom -= g_nav_h;
 	r.top = r.bottom - g_status_h;
 	InvalidateRect(g_hwnd, &r, FALSE);
 }
@@ -661,11 +669,11 @@ static void ime_clear(void);
 static void ime_restore(WCHAR *w);
 static void ime_paint(HDC dc, int w);
 static int has_subrow(View *v) { return v->kind == V_CHANNEL || v->kind == V_SEARCH || v->kind == V_SUBS || v->kind == V_HIST || v->kind == V_SAVED; }
-static int content_top(void) { return g_topbar + g_tabbar + (has_subrow(cur()) ? g_tabbar : 0); }
+static int content_top(void) { return g_topbar + (has_subrow(cur()) ? g_tabbar : 0); }
 /* second tab row: channel [동영상][쇼츠][지난 라이브], search / subscriptions [전체][일반][쇼츠]; [정렬] on the right */
 static void sub_rects(int w, RECT r3[3], RECT *sortr)
 {
-	int y0 = g_topbar + g_tabbar, y1 = y0 + g_tabbar;
+	int y0 = g_topbar, y1 = y0 + g_tabbar;
 	if (cur()->kind == V_HIST || cur()->kind == V_SAVED) {
 		SetRect(&r3[0], 0, y0, 80, y1);
 		SetRect(&r3[1], 80, y0, 176, y1);
@@ -686,12 +694,21 @@ static int list_height(void)
 {
 	RECT r;
 	GetClientRect(g_hwnd, &r);
-	return r.bottom - content_top() - g_status_h;
+	return r.bottom - content_top() - g_status_h - g_nav_h;
 }
 
 /* grid cell geometry for width w */
+static int grid_cols(void) { return g_grid == 2 ? 1 : 2; }
+#define CARD_TXT 66      /* card: text area under the picture */
 static void grid_geom(int w, int *cw, int *tw, int *th, int *ch)
 {
+	if (g_grid == 2) {
+		*cw = w;
+		*tw = w;
+		*th = w * 9 / 16;
+		*ch = *th + CARD_TXT;
+		return;
+	}
 	*cw = (w - 4) / 2;
 	*tw = *cw - 6;
 	*th = *tw * 9 / 16;
@@ -867,9 +884,9 @@ static int content_height(View *v)
 	int n = v->list.n, h;
 	if (v->kind == V_MGR) return n * MGR_H;
 	if (g_grid) {
-		int cw, tw, th, ch;
+		int cw, tw, th, ch, cols = grid_cols();
 		grid_geom(client_w(), &cw, &tw, &th, &ch);
-		h = ((n + 1) / 2) * ch;
+		h = ((n + cols - 1) / cols) * ch;
 	} else h = n * ROW_H;
 	if (has_more_row(v)) h += g_grid ? MORE_H : ROW_H;
 	return h;
@@ -889,7 +906,7 @@ static void list_invalidate(void)
 	RECT r;
 	GetClientRect(g_hwnd, &r);
 	r.top = content_top();
-	r.bottom -= g_status_h;
+	r.bottom -= g_status_h + g_nav_h;
 	InvalidateRect(g_hwnd, &r, FALSE);
 }
 
@@ -903,15 +920,18 @@ static int item_at(int x, int y, int *on_channel)
 	if (y < content_top() || y >= content_top() + list_height() || ly < 0) return -1;
 	if (v->kind == V_MGR) { idx = ly / MGR_H; return idx < n ? idx : -1; }
 	if (g_grid) {
-		int cw, tw, th, ch, row, col, iy;
+		int cw, tw, th, ch, row, col, iy, cols = grid_cols();
 		grid_geom(client_w(), &cw, &tw, &th, &ch);
 		row = ly / ch;
-		if (row * 2 >= n) return has_more_row(v) && ly < ((n + 1) / 2) * ch + MORE_H ? n : -1;
-		col = x >= 2 + cw ? 1 : 0;
-		idx = row * 2 + col;
+		if (row * cols >= n) return has_more_row(v) && ly < ((n + cols - 1) / cols) * ch + MORE_H ? n : -1;
+		col = cols == 2 && x >= 2 + cw ? 1 : 0;
+		idx = row * cols + col;
 		if (idx >= n) return -1;
 		iy = ly - row * ch;
-		if (iy >= th + 6 + 30 && iy < th + 6 + 30 + 16) *on_channel = 1;
+		if (cols == 1) {
+			/* card: the round channel badge or the "channel · views" line */
+			if (v->kind != V_CHANNEL && iy >= th + 6 && (x < 42 || iy >= th + 8 + 34)) *on_channel = 1;
+		} else if (iy >= th + 6 + 30 && iy < th + 6 + 30 + 16) *on_channel = 1;
 		return idx;
 	}
 	idx = ly / ROW_H;
@@ -935,7 +955,7 @@ static unsigned short *tc_get(const char *id)
 			return (g_tc[i].st == 2 && g_tc[i].w == g_tw && g_tc[i].h == g_th) ? g_tc[i].px : NULL;
 		}
 	}
-	for (i = 0; i < TMAX; i++) {
+	for (i = 0; i < (g_grid == 2 ? 36 : TMAX); i++) {   /* cards: big pictures, keep fewer */
 		if (!g_tc[i].st) { victim = i; break; }
 		if (g_tc[i].st != 1 && (victim < 0 || now - g_tc[i].used > oldest)) { victim = i; oldest = now - g_tc[i].used; }
 	}
@@ -1484,6 +1504,7 @@ static void set_tab(int t)
 	g_tab = t;
 	if (t == 1 && !g_subs_loaded_once) refresh_subs();
 	clamp_scroll();
+	sync_edit();
 	InvalidateRect(g_hwnd, NULL, FALSE);
 }
 
@@ -2018,6 +2039,49 @@ static void blit_thumb(const unsigned short *px, int x, int y, int w, int h)
 	}
 }
 
+/* round "avatar": a coloured circle with the channel's first letter (no channel pictures here) */
+static void draw_avatar(HDC dc, const char *name, int x, int y, int d)
+{
+	static const COLORREF pal[8] = {
+		RGB(229,57,53), RGB(30,136,229), RGB(67,160,71), RGB(251,140,0),
+		RGB(142,36,170), RGB(0,137,123), RGB(216,27,96), RGB(84,110,122)
+	};
+	unsigned hsh = 0;
+	const unsigned char *p = (const unsigned char *)(name ? name : "");
+	HBRUSH br, ob;
+	HPEN op;
+	char first[8];
+	int n = 1;
+	RECT r;
+	while (*p) hsh = hsh * 31 + *p++;
+	br = CreateSolidBrush(pal[hsh % 8]);
+	ob = (HBRUSH)SelectObject(dc, br);
+	op = (HPEN)SelectObject(dc, GetStockObject(NULL_PEN));
+	Ellipse(dc, x, y, x + d + 1, y + d + 1);
+	SelectObject(dc, op);
+	SelectObject(dc, ob);
+	DeleteObject(br);
+	p = (const unsigned char *)(name ? name : "?");
+	if (*p >= 0xF0) n = 4; else if (*p >= 0xE0) n = 3; else if (*p >= 0xC0) n = 2;
+	memcpy(first, p, n);
+	first[n] = 0;
+	if (first[0] >= 'a' && first[0] <= 'z') first[0] -= 32;
+	SelectObject(dc, g_fontb);
+	SetTextColor(dc, RGB(255, 255, 255));
+	SetRect(&r, x, y, x + d, y + d);
+	text_u8(dc, first, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
+
+/* pill: rectangle with the corners cut off */
+static void fill_pill(HDC dc, int l, int t, int r, int b, COLORREF c)
+{
+	fill(dc, l + 3, t, r - 3, b, c);
+	fill(dc, l + 1, t + 1, l + 3, b - 1, c);
+	fill(dc, r - 3, t + 1, r - 1, b - 1, c);
+	fill(dc, l, t + 3, l + 1, b - 3, c);
+	fill(dc, r - 1, t + 3, r, b - 3, c);
+}
+
 static void draw_length_badge(HDC dc, const char *len, int right, int bottom)
 {
 	SIZE sz;
@@ -2026,9 +2090,9 @@ static void draw_length_badge(HDC dc, const char *len, int right, int bottom)
 	if (!wl) return;
 	SelectObject(dc, g_fonts);
 	GetTextExtentPoint32W(dc, wl, (int)wcslen(wl), &sz);
-	fill(dc, right - sz.cx - 4, bottom - 14, right, bottom, RGB(0, 0, 0));
+	fill_pill(dc, right - sz.cx - 8, bottom - 15, right, bottom, RGB(0, 0, 0));
 	SetTextColor(dc, RGB(255, 255, 255));
-	SetRect(&r, right - sz.cx - 4, bottom - 14, right - 2, bottom);
+	SetRect(&r, right - sz.cx - 8, bottom - 15, right - 4, bottom);
 	DrawTextW(dc, wl, -1, &r, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 	free(wl);
 }
@@ -2094,6 +2158,41 @@ static void paint_list(HDC dc, int w, int h)
 			text_u8(g_bbdc, it->title ? it->title : it->chid, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | TXT_ELLIPSIS);
 			fill(g_bbdc, 0, y + MGR_H - 1, w, y + MGR_H, T->sep);
 		}
+	} else if (g_grid == 2) {
+		/* YouTube-style cards: full-width picture, round channel badge, title, "channel · views · when" */
+		int cw, tw, th, ch, first;
+		grid_geom(w, &cw, &tw, &th, &ch);
+		first = v->scroll / ch;
+		for (i = first; i < v->list.n; i++) {
+			YtItem *it = &v->list.items[i];
+			int cy = i * ch - v->scroll, tx0 = v->kind == V_CHANNEL ? 10 : 46;
+			RECT r;
+			unsigned short *px;
+			char meta[400];
+			if (cy >= h) break;
+			if (i == g_pressed) fill(g_bbdc, 0, cy, w, cy + ch, T->press);
+			fill(g_bbdc, 0, cy, tw, cy + th, T->ph);
+			GDIFLUSH();
+			px = tc_get(it->id);
+			if (px) blit_thumb(px, 0, cy, tw, th);
+			if (it->length) draw_length_badge(g_bbdc, it->length, tw - 6, cy + th - 6);
+			draw_progress(g_bbdc, it, 0, cy, tw, th);
+			if (v->kind != V_CHANNEL) draw_avatar(g_bbdc, it->channel, 8, cy + th + 9, 30);
+			SelectObject(g_bbdc, g_fontb);
+			SetTextColor(g_bbdc, T->fg);
+			SetRect(&r, tx0, cy + th + 7, w - 8, cy + th + 7 + 34);
+			text_u8(g_bbdc, it->title, &r, DT_LEFT | DT_WORDBREAK);
+			if (v->kind == V_CHANNEL) _snprintf(meta, sizeof meta, "%s", it->meta ? it->meta : "");
+			else if (it->channel && it->meta) _snprintf(meta, sizeof meta, "%s \xC2\xB7 %s", it->channel, it->meta);
+			else _snprintf(meta, sizeof meta, "%s", it->channel ? it->channel : (it->meta ? it->meta : ""));
+			meta[sizeof meta - 1] = 0;
+			SelectObject(g_bbdc, g_fonts);
+			SetTextColor(g_bbdc, (i == g_pressed && g_pressed_ch) ? T->morefg : T->sub);
+			SetRect(&r, tx0, cy + th + 7 + 35, w - 8, cy + th + 7 + 51);
+			text_u8(g_bbdc, meta, &r, DT_LEFT | DT_SINGLELINE | TXT_ELLIPSIS);
+		}
+		y = v->list.n * ch - v->scroll;
+		if (has_more_row(v) && y < h) paint_more_row(g_bbdc, v, y, w, MORE_H, g_pressed == v->list.n);
 	} else if (g_grid) {
 		int cw, tw, th, ch, first;
 		grid_geom(w, &cw, &tw, &th, &ch);
@@ -2166,55 +2265,155 @@ static void paint_list(HDC dc, int w, int h)
 	BitBlt(dc, 0, content_top(), w, h, g_bbdc, 0, 0, SRCCOPY);
 }
 
-/* tab bar hit areas: channel view = back / name / (un)subscribe,
-   otherwise = history / search / subscriptions tabs + action button (d) */
+/* top bar hit areas.
+   channel page: a = back, b = name, c = subscribe pill
+   subscription manager: a = done, b = count, c = all on, d = all off
+   other views: a = search box (search view) / logo, b = あ (search view) or refresh (subscriptions), c = search, d = menu */
 static void tab_rects(int w, RECT *a, RECT *b, RECT *c, RECT *d)
 {
 	View *v = cur();
+	int H = g_topbar;
 	if (v->kind == V_CHANNEL) {
-		SetRect(a, 0, g_topbar, 44, g_topbar + g_tabbar);
-		SetRect(b, 44, g_topbar, w - 70, g_topbar + g_tabbar);
-		SetRect(c, w - 70, g_topbar, w, g_topbar + g_tabbar);
-		SetRect(d, 0, 0, 0, 0);
+		SetRect(a, 0, 0, 38, H);
+		SetRect(b, 38, 0, w - 76, H);
+		SetRect(c, w - 76, 0, w - 4, H);
+		SetRectEmpty(d);
 	} else if (v->kind == V_MGR) {
-		SetRect(a, 0, g_topbar, 50, g_topbar + g_tabbar);
-		SetRect(b, 50, g_topbar, w - 120, g_topbar + g_tabbar);
-		SetRect(c, w - 120, g_topbar, w - 60, g_topbar + g_tabbar);
-		SetRect(d, w - 60, g_topbar, w, g_topbar + g_tabbar);
+		SetRect(a, 0, 0, 50, H);
+		SetRect(b, 50, 0, w - 120, H);
+		SetRect(c, w - 120, 0, w - 60, H);
+		SetRect(d, w - 60, 0, w, H);
 	} else {
-		int tw = w >= 300 ? 52 : 44;
-		SetRect(a, 0, g_topbar, tw, g_topbar + g_tabbar);
-		SetRect(b, tw, g_topbar, 2 * tw, g_topbar + g_tabbar);
-		SetRect(c, 2 * tw, g_topbar, 3 * tw, g_topbar + g_tabbar);
-		SetRect(d, w - 70, g_topbar, w, g_topbar + g_tabbar);
+		SetRect(d, w - 30, 0, w, H);
+		SetRect(c, w - 62, 0, w - 30, H);
+		if (v->kind == V_SEARCH || v->kind == V_SUBS) SetRect(b, w - 94, 0, w - 62, H); else SetRectEmpty(b);
+		SetRect(a, 0, 0, w - (IsRectEmpty(b) ? 62 : 94), H);
 	}
 }
 
-/* buttons on the right of the tab bar: sort (all tabs), manage + refresh (subscriptions) */
+/* (kept for the old callers: no buttons on a separate tab row any more) */
 static void tab_buttons(int w, RECT *sortr, RECT *mgrr, RECT *refr)
 {
-	int tw = w >= 300 ? 52 : 44, left = 3 * tw + 2, bw;
+	(void)w;
 	SetRectEmpty(sortr); SetRectEmpty(mgrr); SetRectEmpty(refr);
-	if (cur()->kind == V_CHANNEL || cur()->kind == V_MGR) return;
-	if (g_tab == 1) {
-		bw = (w - left) / 2;
-		if (bw > 64) bw = 64;
-		SetRect(refr, w - bw, g_topbar, w, g_topbar + g_tabbar);
-		SetRect(mgrr, w - 2 * bw, g_topbar, w - bw, g_topbar + g_tabbar);
-	} else if (g_tab == 0 || g_tab == 2) {
-		/* search / history: sort is on the second row */
-	} else {
-		bw = w - left;
-		if (bw > 56) bw = 56;
-		SetRect(sortr, w - bw, g_topbar, w, g_topbar + g_tabbar);
-	}
 }
 
 static void draw_btn(HDC dc, RECT *r, const char *label, int on)
 {
-	fill(dc, r->left + 2, r->top + 3, r->right - 2, r->bottom - 4, on ? T->barbtn : T->ph);
-	SetTextColor(dc, on ? RGB(255, 255, 255) : T->fg);
+	fill_pill(dc, r->left + 2, r->top + 4, r->right - 2, r->bottom - 4, on ? T->fg : T->ph);
+	SetTextColor(dc, on ? T->bg : T->fg);
 	text_u8(dc, label, r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
+
+/* chip, like the filter chips under YouTube's top bar */
+static void draw_chip(HDC dc, RECT *r, const char *label, int sel)
+{
+	fill_pill(dc, r->left + 3, r->top + 4, r->right - 3, r->bottom - 4, sel ? T->fg : T->ph);
+	SetTextColor(dc, sel ? T->bg : T->fg);
+	text_u8(dc, label, r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
+
+/* ---- small line icons ---- */
+static void icon_pen(HDC dc, COLORREF c, int wdt, HPEN *old, HPEN *pen)
+{
+	*pen = CreatePen(PS_SOLID, wdt, c);
+	*old = (HPEN)SelectObject(dc, *pen);
+}
+static void icon_line(HDC dc, int x0, int y0, int x1, int y1)
+{
+	POINT p[2];
+	p[0].x = x0; p[0].y = y0; p[1].x = x1; p[1].y = y1;
+	Polyline(dc, p, 2);
+}
+static void icon_search(HDC dc, int cx, int cy, COLORREF c)
+{
+	HPEN pen, old;
+	HBRUSH ob = (HBRUSH)SelectObject(dc, GetStockObject(NULL_BRUSH));
+	icon_pen(dc, c, 2, &old, &pen);
+	Ellipse(dc, cx - 7, cy - 7, cx + 4, cy + 4);
+	icon_line(dc, cx + 3, cy + 3, cx + 8, cy + 8);
+	SelectObject(dc, old); DeleteObject(pen);
+	SelectObject(dc, ob);
+}
+static void icon_more(HDC dc, int cx, int cy, COLORREF c)
+{
+	fill(dc, cx - 1, cy - 8, cx + 2, cy - 5, c);
+	fill(dc, cx - 1, cy - 1, cx + 2, cy + 2, c);
+	fill(dc, cx - 1, cy + 6, cx + 2, cy + 9, c);
+}
+static void icon_refresh(HDC dc, int cx, int cy, COLORREF c)
+{
+	HPEN pen, old;
+	icon_pen(dc, c, 2, &old, &pen);
+	{   /* three quarters of a circle (no Arc() on Windows CE) */
+		static const signed char px[10] = { 5, 7, 7, 5, 0, -5, -7, -7, -5, 0 }, py[10] = { -5, 0, 0, 5, 7, 5, 0, 0, -5, -7 };
+		POINT p[9];
+		int k, n = 0;
+		for (k = 0; k < 10; k++) { if (k == 2 || k == 7) continue; p[n].x = cx + px[k]; p[n].y = cy + py[k]; n++; }
+		Polyline(dc, p, n - 0);
+	}
+	SelectObject(dc, old); DeleteObject(pen);
+	fill(dc, cx + 3, cy - 9, cx + 9, cy - 7, c);
+	fill(dc, cx + 7, cy - 9, cx + 9, cy - 3, c);
+}
+static void icon_back(HDC dc, int cx, int cy, COLORREF c)
+{
+	HPEN pen, old;
+	icon_pen(dc, c, 2, &old, &pen);
+	icon_line(dc, cx + 7, cy, cx - 7, cy);
+	icon_line(dc, cx - 7, cy, cx - 1, cy - 6);
+	icon_line(dc, cx - 7, cy, cx - 1, cy + 6);
+	SelectObject(dc, old); DeleteObject(pen);
+}
+static void icon_home(HDC dc, int cx, int cy, COLORREF c, int on)
+{
+	POINT p[6];
+	HPEN pen, old;
+	HBRUSH br = on ? CreateSolidBrush(c) : NULL, ob = (HBRUSH)SelectObject(dc, on ? br : (HBRUSH)GetStockObject(NULL_BRUSH));
+	icon_pen(dc, c, 2, &old, &pen);
+	p[0].x = cx - 8; p[0].y = cy - 1; p[1].x = cx; p[1].y = cy - 8; p[2].x = cx + 8; p[2].y = cy - 1;
+	p[3].x = cx + 6; p[3].y = cy - 1; p[4].x = cx + 6; p[4].y = cy + 8; p[5].x = cx - 6; p[5].y = cy + 8;
+	{
+		POINT q[7];
+		memcpy(q, p, sizeof p);
+		q[6].x = cx - 6; q[6].y = cy - 1;
+		Polygon(dc, q, 7);
+	}
+	SelectObject(dc, old); DeleteObject(pen);
+	SelectObject(dc, ob);
+	if (br) DeleteObject(br);
+}
+static void icon_library(HDC dc, int cx, int cy, COLORREF c, int on)
+{
+	HPEN pen, old;
+	HBRUSH br = on ? CreateSolidBrush(c) : NULL, ob = (HBRUSH)SelectObject(dc, on ? br : (HBRUSH)GetStockObject(NULL_BRUSH));
+	icon_pen(dc, c, 2, &old, &pen);
+	Rectangle(dc, cx - 6, cy - 5, cx + 9, cy + 8);
+	icon_line(dc, cx - 9, cy - 3, cx - 9, cy + 10);
+	icon_line(dc, cx - 9, cy + 10, cx + 6, cy + 10);
+	SelectObject(dc, old); DeleteObject(pen);
+	SelectObject(dc, ob);
+	if (br) DeleteObject(br);
+	{   /* play mark */
+		int k;
+		COLORREF pc = on ? T->bg : c;
+		for (k = 0; k < 4; k++) fill(dc, cx - 1 + k, cy - 2 + k, cx + k, cy + 5 - k, pc);
+	}
+}
+
+/* M480Tube's own little mark (not YouTube's logo): a red TV with a play arrow */
+static void draw_logo(HDC dc, int x, int cy)
+{
+	int k;
+	RECT r;
+	fill_pill(dc, x, cy - 8, x + 24, cy + 8, RGB(255, 0, 0));
+	for (k = 0; k < 5; k++) fill(dc, x + 10 + k, cy - 4 + k, x + 11 + k, cy + 5 - k, RGB(255, 255, 255));
+	fill(dc, x + 6, cy + 8, x + 8, cy + 10, RGB(255, 0, 0));
+	fill(dc, x + 16, cy + 8, x + 18, cy + 10, RGB(255, 0, 0));
+	SelectObject(dc, g_fontb);
+	SetTextColor(dc, T->fg);
+	SetRect(&r, x + 29, 0, x + 140, g_topbar);
+	text_u8(dc, "M480Tube", &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 }
 
 static int feed_count(void)
@@ -2231,13 +2430,15 @@ static void draw_tab(HDC dc, RECT *r, const char *label, int sel)
 	if (sel) fill(dc, r->left + 8, r->bottom - 4, r->right - 8, r->bottom - 1, T->tabsel);
 }
 
+static void sync_edit(void);
 static void paint_tabbar(HDC dc, int w)
 {
 	View *v = cur();
 	RECT a, b, c, d;
+	int H = g_topbar;
 	tab_rects(w, &a, &b, &c, &d);
-	fill(dc, 0, g_topbar, w, g_topbar + g_tabbar, T->tabbg);
-	fill(dc, 0, g_topbar + g_tabbar - 1, w, g_topbar + g_tabbar, T->sep);
+	/* ---- top app bar ---- */
+	fill(dc, 0, 0, w, H, T->bar);
 	SetBkMode(dc, TRANSPARENT);
 	if (v->kind == V_MGR) {
 		char s[80];
@@ -2253,31 +2454,33 @@ static void paint_tabbar(HDC dc, int w)
 		draw_btn(dc, &d, "전체 해제", 0);
 	} else if (v->kind == V_CHANNEL) {
 		int subbed = sub_index(v->chid) >= 0;
+		icon_back(dc, 19, H / 2, T->fg);
 		SelectObject(dc, g_fontb);
-		SetTextColor(dc, T->tabfg);
-		text_u8(dc, "< 뒤로", &a, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 		SetTextColor(dc, T->fg);
-		b.left += 4;
+		b.left += 2;
 		text_u8(dc, v->title ? v->title : "채널", &b, DT_LEFT | DT_VCENTER | DT_SINGLELINE | TXT_ELLIPSIS);
-		fill(dc, c.left + 4, c.top + 3, c.right - 4, c.bottom - 4, subbed ? T->ph : T->barbtn);
-		SetTextColor(dc, subbed ? T->fg : RGB(255, 255, 255));
-		text_u8(dc, subbed ? "구독 중" : "구독", &c, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+		/* YouTube: "구독" is a solid pill, "구독중" a grey one */
+		fill_pill(dc, c.left + 2, c.top + 5, c.right - 2, c.bottom - 5, subbed ? T->ph : T->fg);
+		SetTextColor(dc, subbed ? T->fg : T->bg);
+		text_u8(dc, subbed ? "구독중" : "구독", &c, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 	} else {
-		SelectObject(dc, g_fontb);
-		RECT sr, mr, rr;
-		draw_tab(dc, &a, "기록", g_tab == 2);
-		draw_tab(dc, &b, "검색", g_tab == 0);
-		draw_tab(dc, &c, "구독", g_tab == 1);
-		tab_buttons(w, &sr, &mr, &rr);
-		SelectObject(dc, g_fonts);
-		if (!IsRectEmpty(&sr)) draw_btn(dc, &sr, v->sort ? "정렬*" : "정렬", v->sort != 0);
-		if (g_tab == 1) {
-			int narrow = rr.right - rr.left < 50;
-			draw_btn(dc, &mr, "관리", 0);
-			SetTextColor(dc, T->morefg);
-			text_u8(dc, v->busy ? (narrow ? "..." : "로딩 중") : (narrow ? "갱신" : "새로고침"), &rr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+		if (v->kind != V_SEARCH) draw_logo(dc, 8, H / 2);
+		if (v->kind == V_SEARCH) {
+			/* あ / A : Japanese input */
+			int cx = (b.left + b.right) / 2;
+			fill_pill(dc, cx - 12, 6, cx + 12, H - 6, g_ime ? T->fg : T->ph);
+			SelectObject(dc, g_fontb);
+			SetTextColor(dc, g_ime ? T->bg : T->fg);
+			text_u8(dc, g_ime ? "\xE3\x81\x82" : "A", &b, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+		} else if (v->kind == V_SUBS) {
+			if (v->busy) { SelectObject(dc, g_fonts); SetTextColor(dc, T->sub); text_u8(dc, "...", &b, DT_CENTER | DT_VCENTER | DT_SINGLELINE); }
+			else icon_refresh(dc, (b.left + b.right) / 2, H / 2, T->fg);
 		}
+		icon_search(dc, (c.left + c.right) / 2, H / 2, T->fg);
+		icon_more(dc, (d.left + d.right) / 2, H / 2, T->fg);
 	}
+	if (!has_subrow(v)) fill(dc, 0, H - 1, w, H, T->sep);
+	/* ---- chips / tabs row ---- */
 	if (has_subrow(v)) {
 		static const char *chn[3] = { "동영상", "쇼츠", "지난 라이브" }, *fln[3] = { "전체", "일반", "쇼츠" }, *hsn[3] = { "시청 기록", "저장한 영상", "" };
 		RECT r3[3], sr;
@@ -2285,11 +2488,51 @@ static void paint_tabbar(HDC dc, int w)
 		int k, on = v->kind == V_CHANNEL ? v->ctab : hs ? g_hsub : v->filt;
 		sub_rects(w, r3, &sr);
 		fill(dc, 0, sr.top, w, sr.bottom, T->tabbg);
-		fill(dc, 0, sr.bottom - 1, w, sr.bottom, T->sep);
-		SelectObject(dc, g_fontb);
-		for (k = 0; k < 3; k++) if (!IsRectEmpty(&r3[k])) draw_tab(dc, &r3[k], v->kind == V_CHANNEL ? chn[k] : hs ? hsn[k] : fln[k], on == k);
 		SelectObject(dc, g_fonts);
-		draw_btn(dc, &sr, v->sort ? "정렬*" : "정렬", v->sort != 0);
+		for (k = 0; k < 3; k++) {
+			if (IsRectEmpty(&r3[k])) continue;
+			if (v->kind == V_CHANNEL) {
+				/* channel page: underlined tabs like YouTube's */
+				SelectObject(dc, g_fontb);
+				SetTextColor(dc, on == k ? T->fg : T->sub);
+				text_u8(dc, chn[k], &r3[k], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+				if (on == k) fill(dc, r3[k].left + 4, r3[k].bottom - 2, r3[k].right - 4, r3[k].bottom, T->fg);
+				SelectObject(dc, g_fonts);
+			} else draw_chip(dc, &r3[k], hs ? hsn[k] : fln[k], on == k);
+		}
+		draw_chip(dc, &sr, v->sort ? "정렬 *" : "정렬", v->sort != 0);
+		fill(dc, 0, sr.bottom - 1, w, sr.bottom, T->sep);
+	}
+}
+
+/* bottom navigation, like YouTube's: 홈 (subscriptions) / 검색 / 보관함 (history + saved) */
+static void nav_rects(int w, int bottom, RECT r[3])
+{
+	int k;
+	for (k = 0; k < 3; k++) SetRect(&r[k], w * k / 3, bottom - g_nav_h, w * (k + 1) / 3, bottom);
+}
+static const int g_nav_tab[3] = { 1, 0, 2 };
+
+static void paint_nav(HDC dc, int w, int bottom)
+{
+	static const char *lab[3] = { "홈", "검색", "보관함" };
+	RECT r[3];
+	int k;
+	nav_rects(w, bottom, r);
+	fill(dc, 0, bottom - g_nav_h, w, bottom, T->bar);
+	fill(dc, 0, bottom - g_nav_h, w, bottom - g_nav_h + 1, T->sep);
+	SetBkMode(dc, TRANSPARENT);
+	for (k = 0; k < 3; k++) {
+		int on = g_tab == g_nav_tab[k] && !g_nchan && !g_mgr, cx = (r[k].left + r[k].right) / 2, cy = r[k].top + 13;
+		RECT t = r[k];
+		COLORREF c = T->fg;
+		if (k == 0) icon_home(dc, cx, cy, c, on);
+		else if (k == 1) icon_search(dc, cx, cy, c);
+		else icon_library(dc, cx, cy, c, on);
+		t.top += 24;
+		SelectObject(dc, on ? g_fontb : g_fonts);
+		SetTextColor(dc, T->fg);
+		text_u8(dc, lab[k], &t, DT_CENTER | DT_TOP | DT_SINGLELINE);
 	}
 }
 
@@ -2297,45 +2540,33 @@ static void paint_main(HDC dc)
 {
 	RECT cr, r;
 	GetClientRect(g_hwnd, &cr);
-	/* top bar */
-	fill(dc, 0, 0, cr.right, g_topbar, T->bar);
-	SetBkMode(dc, TRANSPARENT);
-	SetTextColor(dc, T->bartxt);
-	SelectObject(dc, g_fontb);
-	SetRect(&r, cr.right - 78, 0, cr.right - 34, g_topbar);
-	fill(dc, r.left + 2, 4, r.right - 2, g_topbar - 4, T->barbtn);
-	text_u8(dc, "검색", &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-	/* Japanese input on/off */
-	SetRect(&r, cr.right - 112, 0, cr.right - 80, g_topbar);
-	fill(dc, r.left + 2, 4, r.right - 2, g_topbar - 4, g_ime ? T->barbtn : T->ph);
-	SetTextColor(dc, g_ime ? RGB(255, 255, 255) : T->fg);
-	text_u8(dc, g_ime ? "\xE3\x81\x82" : "A", &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);   /* あ */
-	SetTextColor(dc, T->bartxt);
-	SetRect(&r, cr.right - 32, 0, cr.right, g_topbar);
-	fill(dc, r.left + 2, 4, r.right - 2, g_topbar - 4, T->barbtn);
-	{
-		int cx = (r.left + r.right) / 2, cy = g_topbar / 2;
-		fill(dc, cx - 7, cy - 6, cx + 7, cy - 4, RGB(255, 255, 255));
-		fill(dc, cx - 7, cy - 1, cx + 7, cy + 1, RGB(255, 255, 255));
-		fill(dc, cx - 7, cy + 4, cx + 7, cy + 6, RGB(255, 255, 255));
-	}
+	sync_edit();
 	paint_tabbar(dc, cr.right);
 	ime_paint(dc, cr.right);
 	paint_list(dc, cr.right, list_height());
-	/* status */
-	fill(dc, 0, cr.bottom - g_status_h, cr.right, cr.bottom, T->stbg);
+	/* status line */
+	fill(dc, 0, cr.bottom - g_nav_h - g_status_h, cr.right, cr.bottom - g_nav_h, T->stbg);
 	SelectObject(dc, g_fonts);
 	SetTextColor(dc, T->stfg);
-	SetRect(&r, 4, cr.bottom - g_status_h, cr.right - 4, cr.bottom);
+	SetRect(&r, 6, cr.bottom - g_nav_h - g_status_h, cr.right - 6, cr.bottom - g_nav_h);
 	text_u8(dc, g_status, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | TXT_ELLIPSIS);
+	paint_nav(dc, cr.right, cr.bottom);
 }
 
 static void layout_children(void)
 {
 	RECT cr;
 	GetClientRect(g_hwnd, &cr);
-	MoveWindow(g_edit, 4, 4, cr.right - 120, g_topbar - 8, TRUE);
+	MoveWindow(g_edit, 8, 5, cr.right - 104, g_topbar - 10, TRUE);
 	clamp_scroll();
+}
+
+/* the search box shows only on the search screen (elsewhere the bar shows the logo) */
+static void sync_edit(void)
+{
+	static int shown = -1;
+	int want = cur()->kind == V_SEARCH;
+	if (want != shown) { shown = want; ShowWindow(g_edit, want ? SW_SHOW : SW_HIDE); }
 }
 
 static void apply_theme(void)
@@ -2364,8 +2595,9 @@ static void show_menu(void)
 	AppendMenuW(q, MF_STRING | (g_quality == 0 ? MF_CHECKED : 0), M_Q240, L"240p (기본)");
 	AppendMenuW(q, MF_STRING | (g_quality == 1 ? MF_CHECKED : 0), M_Q144, L"144p (빠름)");
 	AppendMenuW(q, MF_STRING | (g_quality == 2 ? MF_CHECKED : 0), M_Q360, L"360p (느릴 수 있음)");
-	AppendMenuW(s, MF_STRING | (!g_grid ? MF_CHECKED : 0), M_LIST, L"목록으로 보기");
-	AppendMenuW(s, MF_STRING | (g_grid ? MF_CHECKED : 0), M_GRID, L"격자로 보기");
+	AppendMenuW(s, MF_STRING | (g_grid == 2 ? MF_CHECKED : 0), M_CARD, L"카드로 보기 (유튜브식)");
+	AppendMenuW(s, MF_STRING | (g_grid == 0 ? MF_CHECKED : 0), M_LIST, L"목록으로 보기");
+	AppendMenuW(s, MF_STRING | (g_grid == 1 ? MF_CHECKED : 0), M_GRID, L"격자로 보기");
 	AppendMenuW(s, MF_SEPARATOR, 0, NULL);
 	AppendMenuW(s, MF_STRING | (g_dark ? MF_CHECKED : 0), M_DARK, L"다크 모드");
 	AppendMenuW(s, MF_SEPARATOR, 0, NULL);
@@ -2607,7 +2839,7 @@ static void saved_add(const YtItem *src)
 	saved_refresh_item(g_nsv - 1);
 	saved_save();
 	SetEvent(g_dl_ev);
-	status_set("저장 목록에 넣었습니다 ([기록] 탭 > [저장한 영상])");
+	status_set("저장 목록에 넣었습니다 ([보관함] > [저장한 영상])");
 }
 
 static void saved_delete(const char *id)
@@ -3483,13 +3715,21 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 		POINT pt;
 		GetClientRect(h, &cr);
 		pt.x = x; pt.y = y;
-		if (y < g_topbar) {
-			if (x >= cr.right - 32) show_menu();
-			else if (x >= cr.right - 78) do_search_from_edit();
-			else if (x >= cr.right - 114) ime_toggle();
+		if (y >= cr.bottom - g_nav_h) {
+			/* bottom navigation; tapping the tab you are on jumps back to the top */
+			RECT nr[3];
+			int k;
+			nav_rects(cr.right, cr.bottom, nr);
+			for (k = 0; k < 3; k++)
+				if (PtInRect(&nr[k], pt)) {
+					int t = g_nav_tab[k];
+					if (t == g_tab && !g_nchan && !g_mgr) scroll_top(); else set_tab(t);
+					if (t == 0) { SetFocus(g_edit); sip_show(1); }
+				}
 			return 0;
 		}
-		if (g_ime && g_ncand && y < g_topbar + g_tabbar) {
+		if (y >= cr.bottom - g_nav_h - g_status_h) return 0;
+		if (g_ime && g_ncand && y >= g_topbar && y < g_topbar + g_tabbar) {
 			int i;
 			for (i = 0; i < g_ncand; i++) if (PtInRect(&g_cand_rc[i], pt)) { ime_pick(i); break; }
 			return 0;
@@ -3497,12 +3737,29 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 		if (y < content_top()) {
 			View *v = cur();
 			tab_rects(cr.right, &a, &b, &c, &d);
-			if (v->kind == V_MGR) {
-				if (PtInRect(&a, pt)) mgr_close();
-				else if (PtInRect(&c, pt)) mgr_set_all(1);
-				else if (PtInRect(&d, pt)) mgr_set_all(0);
-				else if (PtInRect(&b, pt)) scroll_top();
-			} else if (has_subrow(v) && y >= g_topbar + g_tabbar) {
+			if (y < g_topbar) {
+				if (v->kind == V_MGR) {
+					if (PtInRect(&a, pt)) mgr_close();
+					else if (PtInRect(&c, pt)) mgr_set_all(1);
+					else if (PtInRect(&d, pt)) mgr_set_all(0);
+					else if (PtInRect(&b, pt)) scroll_top();
+				} else if (v->kind == V_CHANNEL) {
+					if (PtInRect(&a, pt)) go_back();
+					else if (PtInRect(&c, pt)) toggle_sub(v->chid, v->title);
+					else if (PtInRect(&b, pt)) scroll_top();   /* tap the channel name: back to the top */
+				} else {
+					if (PtInRect(&d, pt)) show_menu();
+					else if (PtInRect(&c, pt)) {
+						if (v->kind == V_SEARCH) do_search_from_edit();
+						else { set_tab(0); SetFocus(g_edit); sip_show(1); }
+					} else if (PtInRect(&b, pt)) {
+						if (v->kind == V_SEARCH) ime_toggle();
+						else if (v->kind == V_SUBS) refresh_subs();
+					} else if (v->kind != V_SEARCH) scroll_top();   /* tap the logo: back to the top */
+				}
+				return 0;
+			}
+			if (has_subrow(v)) {
 				RECT r3[3], sr;
 				int k;
 				sub_rects(cr.right, r3, &sr);
@@ -3513,19 +3770,6 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 						else set_filter(v, k);
 					}
 				if (PtInRect(&sr, pt)) sort_menu(sr.right, sr.bottom);
-			} else if (v->kind == V_CHANNEL) {
-				if (PtInRect(&a, pt)) go_back();
-				else if (PtInRect(&c, pt)) toggle_sub(v->chid, v->title);
-				else if (PtInRect(&b, pt)) scroll_top();   /* tap the channel name: back to the top */
-			} else {
-				/* tapping the tab you are already on jumps back to the top */
-				RECT sr, mr, rr;
-				int t = PtInRect(&a, pt) ? 2 : PtInRect(&b, pt) ? 0 : PtInRect(&c, pt) ? 1 : -1;
-				tab_buttons(cr.right, &sr, &mr, &rr);
-				if (t >= 0) { if (t == g_tab) scroll_top(); else set_tab(t); }
-				else if (PtInRect(&sr, pt)) sort_menu(sr.right, sr.bottom);
-				else if (PtInRect(&mr, pt)) mgr_open();
-				else if (PtInRect(&rr, pt)) refresh_subs();
 			}
 			return 0;
 		}
@@ -3656,7 +3900,7 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 		else if (w == VK_RETURN && v->kind == V_MGR) mgr_toggle(v->scroll / MGR_H);
 		else if (w == VK_RETURN) {
 			int idx = g_grid ? 0 : v->scroll / ROW_H;
-			if (g_grid) { int cw, tw, th, ch; grid_geom(client_w(), &cw, &tw, &th, &ch); idx = (v->scroll / ch) * 2; }
+			if (g_grid) { int cw, tw, th, ch; grid_geom(client_w(), &cw, &tw, &th, &ch); idx = (v->scroll / ch) * grid_cols(); }
 			if (idx < v->list.n) open_video(idx);
 		}
 		return 0;
@@ -3673,17 +3917,18 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 		case M_ORI_P: g_start_ori = ORI_PORTRAIT; settings_save(); return 0;
 		case M_ORI_L: g_start_ori = ORI_LAND_LEFT; settings_save(); return 0;
 		case M_STATS: g_stats = !g_stats; settings_save(); return 0;
-		case M_LIST: case M_GRID: {
+		case M_LIST: case M_GRID: case M_CARD: {
 			View *v = cur();
-			int ng = LOWORD(w) == M_GRID;
+			int ng = LOWORD(w) == M_GRID ? 1 : LOWORD(w) == M_CARD ? 2 : 0;
 			if (ng != g_grid) {
 				/* keep roughly the same item at the top */
 				int cw, tw, th, ch, idx;
 				grid_geom(client_w(), &cw, &tw, &th, &ch);
-				idx = g_grid ? (v->scroll / ch) * 2 : v->scroll / ROW_H;
+				idx = g_grid ? (v->scroll / ch) * grid_cols() : v->scroll / ROW_H;
 				g_grid = ng;
 				set_thumb_size();
-				v->scroll = g_grid ? (idx / 2) * ch : idx * ROW_H;
+				grid_geom(client_w(), &cw, &tw, &th, &ch);
+				v->scroll = g_grid ? (idx / grid_cols()) * ch : idx * ROW_H;
 				clamp_scroll();
 				settings_save();
 				InvalidateRect(h, NULL, FALSE);
