@@ -121,6 +121,62 @@ typedef struct { const short *d; int n, pos; } Voice;
 static Voice vc[4];
 static int vnext;
 
+/* WAV 파일 전체를 22kHz 모노로 읽기 (효과음·음성 공용). *outn = 프레임 수 */
+static short *wav_load_mono(const wchar_t *path, int *outn, long maxlen)
+{
+    void *f;
+    WavInfo wi;
+    u8 *raw;
+    short *mono;
+    int frames, on, i;
+    f = plat_fopen(path);
+    if (!f) return NULL;
+    if (!wav_parse(f, &wi) || wi.len > maxlen) { plat_fclose(f); err_add(L"WAV 형식 오류: %s", path); return NULL; }
+    raw = (u8 *)malloc(wi.len + 4);
+    if (!raw) { plat_fclose(f); return NULL; }
+    plat_fseek(f, wi.off);
+    wi.len = plat_fread(f, raw, (int)wi.len);
+    plat_fclose(f);
+    frames = (int)(wi.len / (wi.ch * wi.bits / 8));
+    mono = (short *)malloc((frames + 1) * 2);
+    if (!mono) { free(raw); return NULL; }
+    to_mono(raw, frames, &wi, mono);
+    free(raw);
+    on = (int)((long long)frames * SND_RATE / wi.rate);
+    if (wi.rate != SND_RATE && on > 0) {
+        short *o = (short *)malloc(on * 2);
+        if (o) {
+            u32 st = (u32)(((long long)wi.rate << 16) / SND_RATE), p = 0;
+            for (i = 0; i < on; i++, p += st) {
+                int k = (int)(p >> 16), fr = (int)(p & 0xFFFF);
+                int x = mono[k < frames ? k : frames - 1], y = mono[k + 1 < frames ? k + 1 : frames - 1];
+                o[i] = (short)(x + (((y - x) * fr) >> 16));
+            }
+            free(mono); mono = o; frames = on;
+        }
+    }
+    *outn = frames;
+    return mono;
+}
+
+/* ---------- 음성 (대사 목소리): 한 번에 하나, 새 대사가 나오면 이전 음성은 멈춤 ---------- */
+static short *vo_d;
+static int vo_n, vo_pos;
+static int vol_voice = 9 * 9 * 256 / 100;
+void snd_voice(const wchar_t *path)
+{
+    short *d = NULL;
+    int n = 0;
+    if (path && vol_voice) d = wav_load_mono(path, &n, 12 * 1024 * 1024);
+    plat_audio_lock();
+    free(vo_d);
+    vo_d = d; vo_n = n; vo_pos = 0;
+    plat_audio_unlock();
+}
+void snd_voice_stop(void) { snd_voice(NULL); }
+int snd_voice_playing(void) { return vo_d && vo_pos < vo_n; }
+void snd_setvoice(int v) { vol_voice = v * v * 256 / 100; if (!v) snd_voice(NULL); }
+
 static SeBuf *se_load(const wchar_t *path)
 {
     int i, best = 0;
@@ -186,6 +242,7 @@ void snd_stop_all(void)
 {
     int i;
     snd_bgm(NULL);
+    snd_voice(NULL);
     plat_audio_lock();
     for (i = 0; i < 4; i++) vc[i].d = NULL;
     plat_audio_unlock();
@@ -225,6 +282,9 @@ void audio_mix(short *out, int n)
             if (!v->d) continue;
             for (i = 0; i < m && v->pos < v->n; i++) mixb[i] += (v->d[v->pos++] * vol_se) >> 8;
             if (v->pos >= v->n) v->d = NULL;
+        }
+        if (vo_d && vo_pos < vo_n) {
+            for (i = 0; i < m && vo_pos < vo_n; i++) mixb[i] += (vo_d[vo_pos++] * vol_voice) >> 8;
         }
         for (i = 0; i < m; i++) {
             int s = mixb[i];

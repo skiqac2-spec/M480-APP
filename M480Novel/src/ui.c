@@ -282,18 +282,20 @@ static void sl_render(void)
 }
 
 /* ---------- 설정 ---------- */
-static const wchar_t *cfgn[] = { L"글자 속도", L"자동 진행 빠르기", L"음악 크기", L"효과음 크기", L"돌아가기" };
-static int *cfgv(int i) { return i == 0 ? &cfg_speed : i == 1 ? &cfg_auto : i == 2 ? &cfg_bgm : &cfg_se; }
+#define NCFG 6   /* 마지막 = 돌아가기 */
+static const wchar_t *cfgn[] = { L"글자 속도", L"자동 진행 빠르기", L"음악 크기", L"효과음 크기", L"음성 크기", L"돌아가기" };
+static int *cfgv(int i) { return i == 0 ? &cfg_speed : i == 1 ? &cfg_auto : i == 2 ? &cfg_bgm : i == 3 ? &cfg_se : &cfg_voice; }
 static void cfg_adj(int d)
 {
     int *v, mx, mn;
-    if (sub > 3) return;
+    if (sub > NCFG - 2) return;
     v = cfgv(sub);
     mx = sub < 2 ? 5 : 10; mn = sub < 2 ? 1 : 0;
     *v += d;
     if (*v < mn) *v = mn;
     if (*v > mx) *v = mx;
     snd_setvol(cfg_bgm, cfg_se);
+    snd_setvoice(cfg_voice);
     se_cur();
 }
 static void cfg_close(void) { cfg_save(); se_cancel(); if (ret_mode == M_TITLE) ui_title_enter(); else { set_mode(M_MENU); sel = 4; } }
@@ -302,12 +304,12 @@ static void cfg_render(void)
     int i;
     draw_under(ret_mode);
     blend(0, 0, GW, GH, C_BLACK, 120);
-    win(8, 40, GW - 16, 5 * 34 + 14);
-    for (i = 0; i < 5; i++) {
+    win(8, 40, GW - 16, NCFG * 34 + 14);
+    for (i = 0; i < NCFG; i++) {
         int y = 48 + i * 34;
         if (i == sub) win_sel(12, y, GW - 24, 30);
         text(20, y + 7, cfgn[i], C_WHITE, T_MID | T_SHADOW);
-        if (i < 4) {
+        if (i < NCFG - 1) {
             int v = *cfgv(i), mx = i < 2 ? 5 : 10, k;
             wchar_t t[8];
             for (k = 0; k < mx; k++) fill(GW - 130 + k * (110 / mx), y + 10, 110 / mx - 2, 10, k < v ? C_YEL : C_DGRAY);
@@ -762,10 +764,10 @@ void ui_key(int k)
         break;
     case M_CONFIG:
         if (k == K_UP && sub > 0) { sub--; se_cur(); }
-        else if (k == K_DOWN && sub < 4) { sub++; se_cur(); }
+        else if (k == K_DOWN && sub < NCFG - 1) { sub++; se_cur(); }
         else if (k == K_LEFT) cfg_adj(-1);
         else if (k == K_RIGHT) cfg_adj(1);
-        else if (k == K_OK) { if (sub == 4) cfg_close(); else cfg_adj(1); }
+        else if (k == K_OK) { if (sub == NCFG - 1) cfg_close(); else cfg_adj(1); }
         else if (k == K_BACK || k == K_SOFTL || k == K_SOFTR || k == K_MENU) cfg_close();
         break;
     case M_STATUS:
@@ -852,9 +854,9 @@ void ui_tap(int x, int y)
         break;
     case M_CONFIG:
         i = (y - 48) / 34;
-        if (y >= 48 && i >= 0 && i < 5) {
+        if (y >= 48 && i >= 0 && i < NCFG) {
             sub = i;
-            if (i == 4) cfg_close();
+            if (i == NCFG - 1) cfg_close();
             else cfg_adj(x < GW / 2 + 20 ? -1 : 1);
         } else cfg_close();
         break;

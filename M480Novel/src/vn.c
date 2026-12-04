@@ -19,6 +19,7 @@ static int wstate, wtimer;
 typedef struct { wchar_t name[NAMEMAX], ex[NAMEMAX]; int pos, on; } Slot;
 static Slot sl[4];
 static wchar_t bgname[NAMEMAX], speaker[NAMEMAX];
+static wchar_t pend_voice[NAMEMAX];    /* @음성 -> 다음 대사에서 재생 */
 static u16 scene[GWMAX * GHMAX], prev[GWMAX * GHMAX];
 static int sdirty = 1, trans, trans_len, shake, flash;
 static u16 flash_c;
@@ -234,6 +235,9 @@ static int box_y(void) { return GH - 4 - (LPP * line_h + 14); }
 static void say(const wchar_t *name, const wchar_t *txt)
 {
     w_cpy(tname, name ? name : L"", NAMEMAX);
+    if (pend_voice[0] && !vn_skip) play_voice_name(pend_voice);
+    else snd_voice_stop();
+    pend_voice[0] = 0;
     subst(txt, ttext, TMAX);
     josa_fix(ttext);
     tlines = wrap_text(ttext, GW - 28, T_MID, tst, tln, 40);
@@ -382,6 +386,7 @@ static int exec_line(void)
             return 0;
         }
         if (is_cmd(cmd, L"음악", L"bgm")) { play_bgm_name(n > 1 && !w_eq(t[1], L"끔") ? t[1] : NULL); return 1; }
+        if (is_cmd(cmd, L"음성", L"voice")) { if (n > 1) w_cpy(pend_voice, t[1], NAMEMAX); return 1; }
         if (is_cmd(cmd, L"효과음", L"se")) { if (n > 1 && !vn_skip) play_se_name(t[1]); return 1; }
         if (is_cmd(cmd, L"흔들기", L"shake")) { if (!vn_skip) shake = 8; return 1; }
         if (is_cmd(cmd, L"플래시", L"flash")) {
@@ -578,6 +583,8 @@ void vn_reset(void)
     bgname[0] = speaker[0] = 0;
     wstate = W_NONE; nq = 0; nch = 0;
     vn_auto = vn_skip = vn_hide = 0;
+    pend_voice[0] = 0;
+    snd_voice_stop();
     trans = shake = flash = 0;
     sdirty = 1;
     loaded = 0;
@@ -620,6 +627,7 @@ static void advance(void)
     tpagechars = page_chars();
     if (treveal < tpagechars) { treveal = tpagechars; return; }
     if ((tpage + 1) * LPP < tlines) { tpage++; treveal = 0; tauto = 0; return; }
+    snd_voice_stop();          /* 다음 줄로 넘어가면 이전 대사의 목소리는 멈춤 */
     wstate = W_NONE;
     run();
 }
@@ -706,6 +714,7 @@ int vn_tick(void)
         if (vn_skip) { int k; for (k = 0; k < 6 && wstate == W_TEXT && vn_skip; k++) { wstate = W_NONE; run(); } return 1; }
         if (treveal < tpagechars) { treveal += spd; if (treveal > tpagechars) treveal = tpagechars; r = 1; }
         else if (vn_auto) {
+            if (snd_voice_playing()) tauto = 0;   /* 자동 진행: 목소리가 끝날 때까지 기다림 */
             if (++tauto > 14 + (6 - cfg_auto) * 6 + tpagechars / 3) advance();
             r = 1;
         }

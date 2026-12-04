@@ -60,6 +60,11 @@ void plat_audio_unlock(void);
 void snd_bgm(const wchar_t *path);       /* NULL = 끔, 같은 곡이면 계속 */
 void snd_se(const wchar_t *path);
 void snd_setvol(int bgm, int se);        /* 0..10 */
+void snd_voice(const wchar_t *path);     /* 대사 음성 (NULL = 멈춤) */
+void snd_voice_stop(void);
+int snd_voice_playing(void);
+void snd_setvoice(int v);                /* 0..10 */
+void play_voice_name(const wchar_t *n);
 void snd_stop_all(void);
 
 /* ---------- 공용 유틸 (util.c) ---------- */
@@ -224,7 +229,7 @@ const wchar_t *member_img(Member *m, int tf);
 enum { M_SELECT = 1, M_TITLE, M_VN, M_MENU, M_BATTLE, M_MAP, M_DUNGEON, M_SHOP, M_INN, M_SAVELOAD, M_CONFIG, M_LOG, M_STATUS, M_ITEMS, M_END };
 extern int mode, tickn;
 void set_mode(int m);
-extern int cfg_speed, cfg_auto, cfg_bgm, cfg_se;
+extern int cfg_speed, cfg_auto, cfg_bgm, cfg_se, cfg_voice;
 void cfg_save(void);
 void se_ok(void);
 void se_cur(void);

@@ -18,6 +18,7 @@
     enemy\              적 그림                      enemy\젤리.png
     bgm\                배경 음악 (WAV)              bgm\battle.wav
     se\                 효과음 (WAV)                 se\ok.wav
+    voice\              대사 목소리 (WAV)            voice\루미_001.wav
     data\               RPG 자료: party.txt(동료) skills.txt(기술)
                         items.txt(도구) enemies.txt(적) map.txt(지도)
   (cache, error.txt, save*.sav, config.sav 는 엔진이 저절로 만드는 파일)
@@ -93,6 +94,8 @@
   ---- 소리 ----
   @음악 이름                 배경 음악 (bgm 폴더)     @음악 끔
   @효과음 이름               효과음 (se 폴더)
+  @음성 이름                 바로 다음 대사에서 목소리 재생 (voice 폴더, WAV)
+                             다음 대사로 넘기면 멈춤 / 자동 진행은 목소리가 끝날 때까지 기다림
 
   ---- 흐름 ----
   @선택                      선택지 (바로 아래 '-' 줄들)

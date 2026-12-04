@@ -8,7 +8,7 @@ void sel_key(int k);
 void sel_tap(int x, int y);
 
 int mode, tickn;
-int cfg_speed = 3, cfg_auto = 3, cfg_bgm = 7, cfg_se = 8;
+int cfg_speed = 3, cfg_auto = 3, cfg_bgm = 7, cfg_se = 8, cfg_voice = 9;
 wchar_t cur_bgm[NAMEMAX];
 static int quit;
 
@@ -75,28 +75,32 @@ static void scan(const wchar_t *base)
 void cfg_save(void)
 {
     wchar_t p[300];
-    int d[5];
+    int d[6];
     void *f;
     w_cpy(p, game_dir, 300); w_cat(p, L"config.sav", 300);
-    d[0] = 0x4E564346; d[1] = cfg_speed; d[2] = cfg_auto; d[3] = cfg_bgm; d[4] = cfg_se;
+    d[0] = 0x4E564346; d[1] = cfg_speed; d[2] = cfg_auto; d[3] = cfg_bgm; d[4] = cfg_se; d[5] = cfg_voice;
     f = plat_fcreate(p);
     if (f) { plat_fwrite(f, d, sizeof(d)); plat_fclose(f); }
     snd_setvol(cfg_bgm, cfg_se);
+    snd_setvoice(cfg_voice);
 }
 static void cfg_load(void)
 {
     wchar_t p[300];
-    int d[5];
+    int d[6], n;
     void *f;
     w_cpy(p, game_dir, 300); w_cat(p, L"config.sav", 300);
     f = plat_fopen(p);
     if (f) {
-        if (plat_fread(f, d, sizeof(d)) == sizeof(d) && d[0] == 0x4E564346) {
+        n = plat_fread(f, d, sizeof(d));
+        if (n >= 5 * (int)sizeof(int) && d[0] == 0x4E564346) {
             cfg_speed = d[1]; cfg_auto = d[2]; cfg_bgm = d[3]; cfg_se = d[4];
+            if (n >= 6 * (int)sizeof(int) && d[5] >= 0 && d[5] <= 10) cfg_voice = d[5];   /* 1.2부터 */
         }
         plat_fclose(f);
     }
     snd_setvol(cfg_bgm, cfg_se);
+    snd_setvoice(cfg_voice);
 }
 
 static void load_game(int i)
@@ -130,6 +134,13 @@ void play_bgm_name(const wchar_t *n)
     w_cpy(cur_bgm, n, NAMEMAX);
     if (find_media(p, L"bgm", n, 1)) snd_bgm(p);
     else { snd_bgm(NULL); err_add(L"음악 파일 없음: bgm\\%s.wav", n); }
+}
+void play_voice_name(const wchar_t *n)
+{
+    wchar_t p[260];
+    if (!n || !*n) { snd_voice(NULL); return; }
+    if (find_media(p, L"voice", n, 1)) snd_voice(p);
+    else { snd_voice(NULL); err_add(L"음성 파일 없음: voice\\%s.wav", n); }
 }
 void se_ok(void) { play_se_name(G.se_ok); }
 void se_cur(void) { play_se_name(G.se_cur); }
