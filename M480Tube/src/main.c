@@ -22,7 +22,7 @@
 
 #define APPNAME   L"M480Tube"
 #define PLAYCLASS L"M480TubePlayer"
-#define VERSION   "5.1"
+#define VERSION   "5.2"
 
 unsigned short *thumb_decode(const unsigned char *data, int len, int tw, int th);
 
@@ -622,6 +622,9 @@ static void fit_window(void)
 	if (f && f(&si) && (si.fdwFlags & 1) && si.rcSipRect.top > r.top + 40 && si.rcSipRect.top < r.bottom)
 		r.bottom = si.rcSipRect.top;
 	MoveWindow(g_hwnd, r.left, r.top, r.right - r.left, r.bottom - r.top, TRUE);
+	/* no floating keyboard button over the bottom navigation: the keyboard still opens by
+	   itself when the search box is used (and the phone has real keys) */
+	SHFullScreen(g_hwnd, SHFS_HIDESIPBUTTON);
 #endif
 }
 
@@ -689,6 +692,32 @@ static void sub_rects(int w, RECT r3[3], RECT *sortr)
 	}
 	SetRect(sortr, w - 56, y0, w, y1);
 }
+
+/* view switch (list / grid / big cards), left of [정렬]; hidden if the chips need the room */
+static void lay_rect(int w, RECT *lr)
+{
+	RECT r3[3], sr;
+	int right = 0, k;
+	sub_rects(w, r3, &sr);
+	for (k = 0; k < 3; k++) if (!IsRectEmpty(&r3[k]) && r3[k].right > right) right = r3[k].right;
+	SetRect(lr, sr.left - 36, sr.top, sr.left - 2, sr.bottom);
+	if (lr->left < right + 2) SetRectEmpty(lr);
+}
+
+/* little picture of the current layout */
+static void icon_layout(HDC dc, const RECT *r, COLORREF c)
+{
+	int cx = (r->left + r->right) / 2, cy = (r->top + r->bottom) / 2, k;
+	if (g_grid == 1) {                      /* 2x2 squares */
+		fill(dc, cx - 7, cy - 6, cx - 1, cy - 1, c); fill(dc, cx + 1, cy - 6, cx + 7, cy - 1, c);
+		fill(dc, cx - 7, cy + 1, cx - 1, cy + 6, c); fill(dc, cx + 1, cy + 1, cx + 7, cy + 6, c);
+	} else if (g_grid == 2) {               /* one big picture + a text line */
+		fill(dc, cx - 7, cy - 6, cx + 7, cy + 2, c);
+		fill(dc, cx - 7, cy + 4, cx + 4, cy + 6, c);
+	} else {                                /* rows: small picture + lines */
+		for (k = 0; k < 3; k++) { fill(dc, cx - 7, cy - 6 + k * 5, cx - 3, cy - 3 + k * 5, c); fill(dc, cx - 1, cy - 5 + k * 5, cx + 7, cy - 4 + k * 5, c); }
+	}
+}
 static int client_w(void) { RECT r; GetClientRect(g_hwnd, &r); return r.right; }
 static int list_height(void)
 {
@@ -713,7 +742,7 @@ static void grid_geom(int w, int *cw, int *tw, int *th, int *ch)
 	*cw = (w - 4) / 2;
 	*tw = *cw - 6;
 	*th = *tw * 9 / 16;
-	*ch = *th + 6 + 30 + 15 + 6;
+	*ch = *th + 4 + 3 + 2 * g_lh_b + g_lh_s + 6;
 }
 
 static int has_more_row(View *v) { return v->kind != V_MGR && (v->list.cont || v->busy_more); }
@@ -932,7 +961,7 @@ static int item_at(int x, int y, int *on_channel)
 		if (cols == 1) {
 			/* card: the round channel badge or the "channel · views" line */
 			if (v->kind != V_CHANNEL && iy >= th + 6 && (x < 42 || iy >= th + 7 + 2 * g_lh_b)) *on_channel = 1;
-		} else if (iy >= th + 6 + 30 && iy < th + 6 + 30 + 16) *on_channel = 1;
+		} else if (iy >= th + 7 + 2 * g_lh_b && iy < th + 7 + 2 * g_lh_b + g_lh_s + 2) *on_channel = 1;
 		return idx;
 	}
 	idx = ly / ROW_H;
@@ -2218,11 +2247,11 @@ static void paint_list(HDC dc, int w, int h)
 			draw_progress(g_bbdc, it, tx, ty, tw, th);
 			SelectObject(g_bbdc, g_fontb);
 			SetTextColor(g_bbdc, T->fg);
-			SetRect(&r, tx, ty + th + 3, tx + tw, ty + th + 3 + 30);
+			SetRect(&r, tx, ty + th + 3, tx + tw, ty + th + 3 + 2 * g_lh_b);
 			text_u8(g_bbdc, it->title, &r, DT_LEFT | DT_WORDBREAK);
 			SelectObject(g_bbdc, g_fonts);
 			SetTextColor(g_bbdc, (i == g_pressed && g_pressed_ch) ? T->morefg : T->sub);
-			SetRect(&r, tx, ty + th + 3 + 30, tx + tw, ty + th + 3 + 45);
+			SetRect(&r, tx, ty + th + 3 + 2 * g_lh_b, tx + tw, ty + th + 3 + 2 * g_lh_b + g_lh_s);
 			text_u8(g_bbdc, line2(v, it), &r, DT_LEFT | DT_SINGLELINE | TXT_ELLIPSIS);
 		}
 		y = ((v->list.n + 1) / 2) * ch - v->scroll;
@@ -2517,6 +2546,14 @@ static void paint_tabbar(HDC dc, int w)
 			} else draw_chip(dc, &r3[k], hs ? hsn[k] : fln[k], on == k);
 		}
 		draw_chip(dc, &sr, v->sort ? "정렬 *" : "정렬", v->sort != 0);
+		{
+			RECT lr;
+			lay_rect(w, &lr);
+			if (!IsRectEmpty(&lr)) {
+				fill_pill(dc, lr.left + 2, lr.top + 4, lr.right - 2, lr.bottom - 4, T->ph);
+				icon_layout(dc, &lr, T->fg);
+			}
+		}
 		fill(dc, 0, sr.bottom - 1, w, sr.bottom, T->sep);
 	}
 }
@@ -3787,6 +3824,16 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 						else set_filter(v, k);
 					}
 				if (PtInRect(&sr, pt)) sort_menu(sr.right, sr.bottom);
+				{
+					/* layout switch: list -> grid -> big cards -> list */
+					RECT lr;
+					lay_rect(cr.right, &lr);
+					if (!IsRectEmpty(&lr) && PtInRect(&lr, pt)) {
+						static const int next_cmd[3] = { M_GRID, M_CARD, M_LIST };
+						SendMessageW(h, WM_COMMAND, next_cmd[g_grid < 0 || g_grid > 2 ? 0 : g_grid], 0);
+						status_set(g_grid == 1 ? "격자로 보기" : g_grid == 2 ? "큰 카드로 보기" : "목록으로 보기");
+					}
+				}
 			}
 			return 0;
 		}
