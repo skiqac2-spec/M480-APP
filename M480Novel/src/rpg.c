@@ -178,6 +178,7 @@ static int pend_dun;   /* 이동 액션 (대륙 번호) */
 static int idle_post;
 static int arrived;          /* 대륙에 막 도착함 (1001 규칙) */
 static wchar_t wtoast[48]; static int wtoast_t;
+static int fiso, iso_w, iso_h, ia, ib, ic, idd, ie, iff;   /* 쿼터뷰 지도 변환 */
 static int sym_put;          /* 싸우는 중인 심볼/보스 지점 */
 
 static int cond(int t, int v)
@@ -201,7 +202,7 @@ static int match(Rule *r, Scan *s)
     if (r->ct == 0 && r->a == 0 && r->ctx == hdr_ctx && hdr_ctx) { if (!hdr_ok) return 0; }
     ok = match1(r, s);
     /* 던전 안 이벤트는 한 번만 (원작은 진행 번호로 막힘) */
-    if (ok && (r->act == 4 || r->act == 7) && (r->ctx == 2011 || r->ctx == 2012 || r->ctx == 2032) && fget(3000 + r->v1)) ok = 0;
+    if (ok && (r->act == 4 || r->act == 7) && (r->ctx == 2011 || r->ctx == 2012 || r->ctx == 2032 || r->ctx == 2099 || r->ctx == 3011 || r->ctx == 3012 || r->ctx == 3001) && fget(3000 + r->v1)) ok = 0;
     /* 정보수집의 '진행 플래그' 머리는 무시 (원작 표에 뒤 장 플래그가 섞여 있어 막힘) */
     if (r->act == 0 && r->ctx == 1011 && r->ct == 2) { hdr_ctx = 0; return 0; }
     if (r->act == 0) { hdr_ok = ok; hdr_ctx = r->ctx; return 0; }
@@ -249,7 +250,7 @@ static void field_enter(int d);
 static int exec(Rule *r)
 {
 #ifdef RPGDBG
-    fprintf(stderr, "RULE ctx%d ct%d a%d b%d -> act%d %d %d (cont%d dun%d node%d bat%d)\n", r->ctx, r->ct, r->a, r->b, r->act, r->v1, r->v2, R.cont, cur_dun, cur_node_id, last_battle);
+    if (r->ctx != 1011) fprintf(stderr, "RULE ctx%d ct%d a%d b%d -> act%d %d %d (cont%d dun%d node%d bat%d)\n", r->ctx, r->ct, r->a, r->b, r->act, r->v1, r->v2, R.cont, cur_dun, cur_node_id, last_battle);
 #endif
     switch (r->act) {
     case 2: info_add(r->v1); return 0;
@@ -322,6 +323,9 @@ static void play_event(int e)
     wchar_t f[16];
     fset(3000 + e, 1);
     last_event = e;
+#ifdef RPGDBG
+    fprintf(stderr, "EVENT %d\n", e);
+#endif
     if (e >= MAXEV || !evtitle[e]) return;          /* 스크립트 없는 진행 번호: 표시만 */
     f[0] = 'e'; f[1] = (wchar_t)('0' + e / 1000 % 10); f[2] = (wchar_t)('0' + e / 100 % 10);
     f[3] = (wchar_t)('0' + e / 10 % 10); f[4] = (wchar_t)('0' + e % 10); f[5] = 0;
@@ -461,7 +465,7 @@ static void open_info(void)
     if (mode == M_WORLD) { nwlist = info_list(wlist, 256); wm = WM_INFO; }
 }
 /* 대륙 개방: 원작 이야기 순서 (플래니튠 -> 라스테이션 -> 린박스 -> 르위) */
-static int cont_open(int c) { return c == 1 || (c == 3 && fget(3035)) || (c == 2 && fget(3145)) || (c == 4 && fget(3247)) || R.app[c] == 9; }
+static int cont_open(int c) { return c == 1 || (c == 3 && fget(3035)) || (c == 2 && fget(3145)) || (c == 4 && fget(3238)) || R.app[c] == 9; }
 static void move_list(void)
 {
     int c;
@@ -609,7 +613,7 @@ static void load_field(int d)
 {
     wchar_t nm[24], *txt, *p, *l;
     Img *m;
-    nfnode = nfput = 0;
+    nfnode = nfput = 0; fiso = 0;
     w_cpy(nm, L"map\\", 24); dpad(nm + 4, d, L".txt");
     txt = load_rpg(nm);
     if (txt) {
@@ -617,9 +621,10 @@ static void load_field(int d)
         l = next_line(&p);
         if (l) { fw = w_atoi(l); while (*l && *l != ' ') l++; fh = w_atoi(l); }
         while ((l = next_line(&p))) {
-            wchar_t *f[6];
-            int n = w_split(l, ' ', f, 6);
+            wchar_t *f[10];
+            int n = w_split(l, ' ', f, 10);
             if (l[0] == 'N' && n >= 4 && nfnode < 120) { fnode[nfnode].id = w_atoi(f[1]); fnode[nfnode].x = w_atoi(f[2]); fnode[nfnode].y = w_atoi(f[3]); nfnode++; }
+            if (l[0] == 'I' && n >= 9) { fiso = 1; iso_w = w_atoi(f[1]); iso_h = w_atoi(f[2]); ia = w_atoi(f[3]); ib = w_atoi(f[4]); ic = w_atoi(f[5]); idd = w_atoi(f[6]); ie = w_atoi(f[7]); iff = w_atoi(f[8]); }
             if (l[0] == 'P' && n >= 5 && nfput < 40) { fput[nfput].id = w_atoi(f[1]); fput[nfput].kind = w_atoi(f[2]); fput[nfput].x = w_atoi(f[3]); fput[nfput].y = w_atoi(f[4]); nfput++; }
         }
         free(txt);
@@ -802,10 +807,16 @@ static void fkey(int k)
     }
     }
 }
+/* 쿼터뷰 지도: 지도(마스크) 좌표 -> 쿼터뷰 그림 좌표 */
+static int FX(int x, int y) { return fiso ? (int)(((long long)ia * x + (long long)ib * y) / 4096 + ic / 16) : x; }
+static int FY(int x, int y) { return fiso ? (int)(((long long)idd * x + (long long)ie * y) / 4096 + iff / 16) : y; }
 static void frender(void)
 {
-    Img *m = img_get(L"rpg\\map", fmapname, FIT_NONE, 0, 0);
-    int cx = px_ - GW / 2, cy = py_ - (GH - 30) / 2, i;
+    wchar_t isonm[24];
+    Img *m;
+    int cx = FX(px_, py_) - GW / 2, cy = FY(px_, py_) - (GH - 30) / 2, i;
+    if (fiso) { w_cpy(isonm, fmapname, 20); w_cat(isonm, L"_iso", 24); m = img_get(L"rpg\\map", isonm, FIT_NONE, 0, 0); }
+    else m = img_get(L"rpg\\map", fmapname, FIT_NONE, 0, 0);
     wchar_t t[64];
     fill(0, 0, GW, GH, RGB565(6, 6, 12));
     if (m) {
@@ -817,7 +828,7 @@ static void frender(void)
     }
     /* 보물·채집 */
     for (i = 0; i < nfput; i++) {
-        int id = fput[i].id, x = fput[i].x - cx, y = fput[i].y - cy;
+        int id = fput[i].id, x = FX(fput[i].x, fput[i].y) - cx, y = FY(fput[i].x, fput[i].y) - cy;
         if (id <= 0 || id >= MAXPUT || R.putgot[id] || (fput[i].kind != 1 && fput[i].kind != 2)) continue;
         if (fput[i].kind == 1) { fill(x - 6, y - 5, 13, 10, RGB565(170, 110, 40)); box(x - 6, y - 5, 13, 10, C_YEL); fill(x - 1, y - 2, 3, 3, C_YEL); }
         else if ((ftick >> 2) & 1) { fill(x - 1, y - 5, 3, 11, C_WHITE); fill(x - 5, y - 1, 11, 3, C_WHITE); }
@@ -825,14 +836,14 @@ static void frender(void)
     }
     /* 목적지 (던전 클리어 지점) */
     for (i = 0; i < nfput; i++) {
-        int id = fput[i].id, x = fput[i].x - cx, y = fput[i].y - cy, r = 6 + ((ftick >> 2) & 3);
+        int id = fput[i].id, x = FX(fput[i].x, fput[i].y) - cx, y = FY(fput[i].x, fput[i].y) - cy, r = 6 + ((ftick >> 2) & 3);
         if (!is_goal(fput[i].kind) || id <= 0 || id >= MAXPUT || R.putgot[id] || !goal_dun()) continue;
         blend(x - r, y - r, r * 2 + 1, r * 2 + 1, RGB565(80, 160, 255), 120);
         fill(x - 1, y - 6, 3, 13, RGB565(200, 230, 255)); fill(x - 6, y - 1, 13, 3, RGB565(200, 230, 255));
     }
     /* 심볼 적 / 보스 */
     for (i = 0; i < nfput; i++) {
-        int id = fput[i].id, x = fput[i].x - cx, y = fput[i].y - cy, r, b;
+        int id = fput[i].id, x = FX(fput[i].x, fput[i].y) - cx, y = FY(fput[i].x, fput[i].y) - cy, r, b;
         if ((fput[i].kind != 9 && fput[i].kind != 10) || id <= 0 || id >= MAXPUT || R.putgot[id]) continue;
         b = fput[i].kind == 9 ? dun[cur_dun].sym : dun[cur_dun].boss;
         if (b <= 0) continue;
@@ -842,20 +853,22 @@ static void frender(void)
         fill(x, y - 2, 1, 3, C_WHITE); fill(x, y + 2, 1, 1, C_WHITE);
     }
     /* 출구 */
-    if (nfnode) { int x = fnode[0].x - cx, y = fnode[0].y - cy; box(x - 10, y - 10, 21, 21, ((ftick >> 3) & 1) ? C_GREEN : RGB565(40, 140, 60)); }
+    if (nfnode) { int x = FX(fnode[0].x, fnode[0].y) - cx, y = FY(fnode[0].x, fnode[0].y) - cy; box(x - 10, y - 10, 21, 21, ((ftick >> 3) & 1) ? C_GREEN : RGB565(40, 140, 60)); }
     /* 주인공 */
     {
         SprSet *ss = NULL;
         static SprSet fs;
         static int fs_loaded;
-        int x = px_ - cx, y = py_ - cy;
+        int x = FX(px_, py_) - cx, y = FY(px_, py_) - cy;
         if (!fs_loaded) { fs_loaded = spr_load(&fs, L"필드") ? 1 : -1; }
         if (fs_loaded > 0) ss = &fs;
         if (ss) {
             static const wchar_t *an[] = { L"아래", L"위", L"아래", L"왼쪽", L"오른쪽" };
             int ai = spr_find(ss, an[pdir]);
             if (ai < 0) ai = 0;
-            spr_draw(ss, ai, held_dir ? (pstep / 2) % ss->an[ai].n : 0, x, y + 4, 256, 0, 0, 0);
+            { int n = ss->an[ai].n, fr = 0;          /* 0번 = 서 있기, 걸을 때는 1번부터 돎 */
+              if (held_dir) fr = n >= 3 ? 1 + (pstep / 2) % (n - 1) : (pstep / 2) % n;
+              spr_draw(ss, ai, fr, x, y + 4, 256, 0, 0, 0); }
         } else {
             fill(x - 5, y - 12, 11, 14, RGB565(200, 140, 255)); fill(x - 4, y - 18, 9, 7, RGB565(255, 220, 200));
             box(x - 5, y - 12, 11, 14, C_WHITE);
@@ -964,7 +977,7 @@ int rpg_autokey(void)
         if (field_menu) { if (fmsel != 2) return K_DOWN; return K_OK; }
         if (near_put()) return K_OK;
         /* 정한 목표는 닿거나 포기할 때까지 유지 (가까운 상자가 바뀌며 왔다갔다 하는 것 방지) */
-        if (a_lock >= 0 && a_lockn++ < 300) {
+        if (a_lock >= 0 && a_lockn++ < 1500) {
             int still = 0;
             if (a_lockput) { for (i = 0; i < nfput; i++) if (fput[i].id == a_lockput && !R.putgot[a_lockput]) still = 1; }
             else if (!avis[a_lock]) still = 1;
@@ -1011,7 +1024,7 @@ int rpg_autokey(void)
     if (mode == M_WORLD) {
         int tmp[256], target, i, n;
         if (wm == WM_TOP) {
-            { static int cnt; if (++cnt % 300 == 1) { int j, ne = event_list(tmp, 64); fprintf(stderr, "AUTO-TOP cont%d ev%d:", R.cont, ne); for (j = 0; j < ne; j++) fprintf(stderr, " %d", tmp[j]); for (j = 3104; j <= 3110; j++) fprintf(stderr, " f%d=%d", j, fget(j)); fprintf(stderr, "\n"); } }
+            { static int cnt; if (++cnt % 300 == 1) { int j, ne = event_list(tmp, 64); fprintf(stderr, "AUTO-TOP cont%d ev%d:", R.cont, ne); for (j = 0; j < ne; j++) fprintf(stderr, " %d", tmp[j]); for (j = 3237; j <= 3244; j++) fprintf(stderr, " f%d=%d", j, fget(j)); for (j = 0; j < R.ninfo; j++) if (R.info[j] == 240) fprintf(stderr, " has240@%d", j); fprintf(stderr, "\n"); } }
             n = info_list(tmp, 256);
             target = -1;
             if (event_list(tmp + 128, 64)) target = 0;
@@ -1049,7 +1062,12 @@ int rpg_autokey(void)
         if (wm == WM_MOVE) {
             a_gen++; if (!nwlist) return K_BACK;
             for (i = 0; i < nwlist; i++) if (R.app[wlist[i]] != 9) break;
-            if (i == nwlist) i = 0;
+            if (i == nwlist) {               /* 다 가봤으면 이야기 순서대로 다음 대륙 */
+                static const int ord[5] = { 0, 3, 4, 2, 1 };   /* 1->3->2->4->1 */
+                int want = ord[R.cont], k2, tries;
+                for (tries = 0; tries < 4; tries++) { for (k2 = 0; k2 < nwlist; k2++) if (wlist[k2] == want) break; if (k2 < nwlist) break; want = ord[want]; }
+                i = k2 < nwlist ? k2 : 0;
+            }
             if (wsel != i) return wsel < i ? K_DOWN : K_UP;
             return K_OK;
         }

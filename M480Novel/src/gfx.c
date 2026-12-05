@@ -290,8 +290,8 @@ static int decode_fit(const wchar_t *path, int fit, int bw, int bh, Img *im)
         break;
     default:
         dw = w; dh = h;
-        if (dw > 1024) { dw = 1024; dh = (int)((long long)h * 1024 / w); }
-        if (dh > 1024) { dh = 1024; dw = (int)((long long)w * 1024 / h); }
+        if (dw > 1600) { dw = 1600; dh = (int)((long long)h * 1600 / w); }
+        if (dh > 1600) { dh = 1600; dw = (int)((long long)w * 1600 / h); }
     }
     if (dw < 1) dw = 1;
     if (dh < 1) dh = 1;
