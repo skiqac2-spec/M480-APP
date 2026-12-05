@@ -830,8 +830,8 @@ static void fkey(int k)
 }
 /* 쿼터뷰 지도: 지도(마스크) 좌표 -> 쿼터뷰 그림 좌표 */
 /* 쿼터뷰 던전은 1.5배로 확대해서 보여줌 (검은 빈 곳이 덜 보이게) */
-#define ZN 3
-#define ZD 2
+#define ZN 2
+#define ZD 1
 static int lcx, lcy;                         /* 마지막 그린 화면 위치 (터치 좌표 계산용) */
 static int FX(int x, int y);
 static int FY(int x, int y);
