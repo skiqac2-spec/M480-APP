@@ -161,7 +161,7 @@ static void compose(void)
             w_cat(sub, sl[i].name, NAMEMAX + 8);
             c = img_get(sub, sl[i].ex, FIT_CHARA, GW * 9 / 10, chh);
         }
-        dim = any_speaker && !w_eq(sl[i].name, speaker) ? 1 : 0;
+        dim = !G.no_dim && any_speaker && !w_eq(sl[i].name, speaker) ? 1 : 0;
         if (c) img_draw(c, slot_x(sl[i].pos, c->w), GH - c->h, dim, 256);
         else {   /* 그림이 없을 때: 자리 표시 */
             int w = GW / 4, h = chh * 2 / 3, x = slot_x(sl[i].pos, w), y = GH - h;

@@ -192,6 +192,7 @@ typedef struct {
     wchar_t se_ok[NAMEMAX], se_cur[NAMEMAX], se_cancel[NAMEMAX], se_hit[NAMEMAX], se_dmg[NAMEMAX], se_heal[NAMEMAX], se_magic[NAMEMAX];
     wchar_t party[96], money[16];
     int chara_h, gold0, title_text, battle_side, rpg, orig;
+    int no_dim;                          /* 말 안 하는 인물 어둡게 안 함 */
 } GameDef;
 
 extern GameDef G;

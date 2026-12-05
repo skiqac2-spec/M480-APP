@@ -73,6 +73,7 @@ static void cb_game(const wchar_t *sec, const wchar_t *k, wchar_t *v, int line, 
     else if (K(k, L"전투배경", NULL)) w_cpy(G.battle_bg, v, NAMEMAX);
     else if (K(k, L"진행방식", NULL)) G.rpg = w_eq(v, L"원작");
     else if (K(k, L"전투계산", NULL)) G.orig = w_eq(v, L"원작");
+    else if (K(k, L"말안하는인물어둡게", L"비화자어둡게")) G.no_dim = w_eq(v, L"0") || w_eq(v, L"아니오") || w_eq(v, L"끔");
     else if (K(k, L"전투방식", L"전투화면")) G.battle_side = w_eq(v, L"옆") || w_eq(v, L"사이드") || w_ieq(v, L"side");
     else if (K(k, L"지도배경", NULL)) w_cpy(G.map_bg, v, NAMEMAX);
     else if (K(k, L"지도음악", NULL)) w_cpy(G.map_bgm, v, NAMEMAX);
