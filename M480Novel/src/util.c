@@ -223,12 +223,34 @@ void err_add(const wchar_t *fmt, ...)
 }
 
 wchar_t game_dir[260];
-void path_of(wchar_t *out, const wchar_t *sub, const wchar_t *name, const wchar_t *ext)
+static void path_in(wchar_t *out, const wchar_t *base, const wchar_t *sub, const wchar_t *name, const wchar_t *ext)
 {
-    w_cpy(out, game_dir, 260);
+    w_cpy(out, base, 260);
     if (sub && *sub) { w_cat(out, sub, 260); w_cat(out, L"\\", 260); }
     w_cat(out, name, 260);
     if (ext) w_cat(out, ext, 260);
+}
+/* 게임 폴더에 없는 그림·소리는 games\_공통\ 에서 찾는다 (시리즈끼리 리소스 같이 쓰기) */
+void path_of(wchar_t *out, const wchar_t *sub, const wchar_t *name, const wchar_t *ext)
+{
+    static const wchar_t *shared[] = { L"sprite", L"bg", L"bgm", L"se", L"chara", L"voice", L"enemy", NULL };
+    wchar_t com[260], top[48];
+    u32 sz, mt;
+    int i, n;
+    path_in(out, game_dir, sub, name, ext);
+    if (!sub || !*sub) return;
+    for (i = 0; sub[i] && sub[i] != '\\' && i < 47; i++) top[i] = sub[i];
+    top[i] = 0;
+    for (i = 0; shared[i] && !w_eq(top, shared[i]); i++);
+    if (!shared[i] || plat_fstat(out, &sz, &mt)) return;
+    /* game_dir = ...\games\이름\  ->  ...\games\_공통\ */
+    w_cpy(com, game_dir, 260);
+    n = (int)wcslen(com);
+    if (n && com[n - 1] == '\\') com[--n] = 0;
+    while (n > 0 && com[n - 1] != '\\') n--;
+    if (n <= 0) return;
+    com[n] = 0; w_cat(com, L"_공통\\", 260);
+    { wchar_t alt[260]; path_in(alt, com, sub, name, ext); if (plat_fstat(alt, &sz, &mt)) w_cpy(out, alt, 260); }
 }
 /* name 에 확장자가 없으면 흔한 확장자를 차례로 찾아본다 */
 int find_media(wchar_t *out, const wchar_t *sub, const wchar_t *name, int sound)

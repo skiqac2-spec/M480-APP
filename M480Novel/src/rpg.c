@@ -202,6 +202,8 @@ static int match(Rule *r, Scan *s)
     ok = match1(r, s);
     /* 던전 안 이벤트는 한 번만 (원작은 진행 번호로 막힘) */
     if (ok && (r->act == 4 || r->act == 7) && (r->ctx == 2011 || r->ctx == 2012 || r->ctx == 2032) && fget(3000 + r->v1)) ok = 0;
+    /* 정보수집의 '진행 플래그' 머리는 무시 (원작 표에 뒤 장 플래그가 섞여 있어 막힘) */
+    if (r->act == 0 && r->ctx == 1011 && r->ct == 2) { hdr_ctx = 0; return 0; }
     if (r->act == 0) { hdr_ok = ok; hdr_ctx = r->ctx; return 0; }
     if (!(r->ct == 0 && r->a == 0)) hdr_ctx = 0;
     return ok;
@@ -458,8 +460,8 @@ static void open_info(void)
     run_rules();
     if (mode == M_WORLD) { nwlist = info_list(wlist, 256); wm = WM_INFO; }
 }
-/* 대륙 개방: 원작 순서 (플래니튠 -> 라스테이션 -> 르위 -> 린박스) */
-static int cont_open(int c) { return c == 1 || (c == 3 && fget(3035)) || (c == 4 && fget(3311)) || (c == 2 && fget(3347)) || R.app[c] == 9; }
+/* 대륙 개방: 원작 이야기 순서 (플래니튠 -> 라스테이션 -> 린박스 -> 르위) */
+static int cont_open(int c) { return c == 1 || (c == 3 && fget(3035)) || (c == 2 && fget(3145)) || (c == 4 && fget(3247)) || R.app[c] == 9; }
 static void move_list(void)
 {
     int c;
@@ -663,6 +665,8 @@ static void field_leave(void)
     free(fmask); fmask = NULL;
     world_enter();
 }
+static int is_goal(int kind) { return kind == 8 || ((kind == 9 || kind == 10) && !(kind == 9 ? dun[cur_dun].sym : dun[cur_dun].boss)); }
+static int goal_dun(void) { return cur_dun > 0 && !R.dclear[cur_dun] && !dun[cur_dun].boss && !dun[cur_dun].sym; }
 static void give_put(int id)
 {
     wchar_t buf[48], *it[3], msg[64];
@@ -672,6 +676,14 @@ static void give_put(int id)
 #endif
     R.putgot[id] = 1;
     last_put = id;
+    if (is_goal(put[id].kind)) {     /* 목적지: 던전 클리어 */
+        fsay(L"목적지에 도착했다! (던전 클리어)");
+        se_ok();
+        if (R.dclear[cur_dun] < 250) R.dclear[cur_dun]++;
+        push_scan(2032, 2099, 0, 0);
+        run_rules();
+        return;
+    }
     w_cpy(buf, put[id].items, 48);
     n = w_split(buf, ';', it, 3);
     msg[0] = 0;
@@ -709,18 +721,22 @@ static void field_check(void)
         int dx = fnode[i].x - px_, dy = fnode[i].y - py_;
         if (dx * dx + dy * dy < 16 * 16 && fnode[i].id != cur_node_id) {
             cur_node_id = fnode[i].id;
+#ifdef RPGDBG
+            fprintf(stderr, "NODE %d dun%d\n", cur_node_id, cur_dun);
+#endif
             push_scan(2012, 0, 0, 0);
             run_rules();
             return;
         }
     }
 }
+/* 보스가 없는 던전만 목적지(8번 지점)로 클리어 */
 static int near_put(void)
 {
     int i;
     for (i = 0; i < nfput; i++) {
         int id = fput[i].id, dx = fput[i].x - px_, dy = fput[i].y - py_;
-        if (id <= 0 || id >= MAXPUT || R.putgot[id] || (fput[i].kind != 1 && fput[i].kind != 2)) continue;
+        if (id <= 0 || id >= MAXPUT || R.putgot[id] || (fput[i].kind != 1 && fput[i].kind != 2 && !is_goal(fput[i].kind)) || (is_goal(fput[i].kind) && !goal_dun())) continue;
         if (dx * dx + dy * dy < 14 * 14) return id;
     }
     return 0;
@@ -740,13 +756,21 @@ static void field_step(int dx, int dy)
     if (walkable(nx, ny)) { px_ = nx; py_ = ny; moved = 1; }
     else if (dx && walkable(px_ + dx, py_)) { px_ += dx; moved = 1; }
     else if (dy && walkable(px_, py_ + dy)) { py_ += dy; moved = 1; }
+    else {                           /* 좁은 통로 입구: 옆으로 조금 비켜서 들어가기 */
+        int o, sgn;
+        for (o = 1; o <= 7 && !moved; o++) for (sgn = -1; sgn <= 1 && !moved; sgn += 2) {
+            int ox = dy ? o * sgn : 0, oy = dx ? o * sgn : 0;
+            if (walkable(px_ + ox, py_ + oy) && walkable(px_ + ox + dx, py_ + oy + dy)) { px_ += ox + dx; py_ += oy + dy; moved = 1; }
+        }
+    }
     if (!moved) return;
     pstep++;
+    field_check();                   /* 지점 이벤트를 먼저 (조우 전투에 가려 놓치지 않게) */
+    if (mode != M_FIELD || nstk) return;
     if (dun[cur_dun].rnd > 0) {
         enc_left -= 3;
         if (enc_left <= 0) { enc_left = 140 + rnd(160); start_battle(dun[cur_dun].rnd, 0); return; }
     }
-    field_check();
 }
 static const wchar_t *fmenu_items[] = { L"계속 탐색", L"파티", L"던전에서 나가기" };
 static void fkey(int k)
@@ -798,6 +822,13 @@ static void frender(void)
         if (fput[i].kind == 1) { fill(x - 6, y - 5, 13, 10, RGB565(170, 110, 40)); box(x - 6, y - 5, 13, 10, C_YEL); fill(x - 1, y - 2, 3, 3, C_YEL); }
         else if ((ftick >> 2) & 1) { fill(x - 1, y - 5, 3, 11, C_WHITE); fill(x - 5, y - 1, 11, 3, C_WHITE); }
         else fill(x - 2, y - 2, 5, 5, RGB565(180, 255, 255));
+    }
+    /* 목적지 (던전 클리어 지점) */
+    for (i = 0; i < nfput; i++) {
+        int id = fput[i].id, x = fput[i].x - cx, y = fput[i].y - cy, r = 6 + ((ftick >> 2) & 3);
+        if (!is_goal(fput[i].kind) || id <= 0 || id >= MAXPUT || R.putgot[id] || !goal_dun()) continue;
+        blend(x - r, y - r, r * 2 + 1, r * 2 + 1, RGB565(80, 160, 255), 120);
+        fill(x - 1, y - 6, 3, 13, RGB565(200, 230, 255)); fill(x - 6, y - 1, 13, 3, RGB565(200, 230, 255));
     }
     /* 심볼 적 / 보스 */
     for (i = 0; i < nfput; i++) {
@@ -896,13 +927,14 @@ void rpg_after_load(int where)
 
 #ifdef RPGDBG
 /* ---------- 시험용 자동 진행 (하네스 전용) ---------- */
-static u8 avis[120];
+static u8 avis[120], a_done[MAXDUN];
+static int a_lock = -1, a_lockput, a_tx, a_ty, a_lockn;
 static int a_dun = -1, a_info_gen = -1, a_gen, a_mode;
 static int a_bfs(int tx, int ty)
 {
-    enum { N = 128 };
-    static short px[N * N]; static u8 seen[N * N];
-    int q[N * N], qh = 0, qt = 0, ox = px_ - 6 * (N / 2), oy = py_ - 6 * (N / 2), s0 = (N / 2) * N + N / 2, best = -1, bd = 1 << 30, i;
+    enum { N = 200 };
+    static int px[N * N]; static u8 seen[N * N]; static int q[N * N];
+    int qh = 0, qt = 0, ox = px_ - 6 * (N / 2), oy = py_ - 6 * (N / 2), s0 = (N / 2) * N + N / 2, best = -1, bd = 1 << 30, i;
     memset(seen, 0, sizeof seen);
     seen[s0] = 1; px[s0] = -1; q[qt++] = s0;
     while (qh < qt) {
@@ -915,7 +947,7 @@ static int a_bfs(int tx, int ty)
             if (nx < 0 || ny < 0 || nx >= N || ny >= N) continue;
             n = ny * N + nx;
             if (seen[n] || !walkable(ox + nx * 6, oy + ny * 6)) continue;
-            seen[n] = 1; px[n] = (short)c; q[qt++] = n;
+            seen[n] = 1; px[n] = c; q[qt++] = n;
         }
     }
     if (best < 0 || best == s0) return 0;
@@ -927,10 +959,21 @@ int rpg_autokey(void)
     if (!rpg_on) return K_OK;
     if (mode == M_FIELD) {
         int i, best = -1, bd = 1 << 30, tx = 0, ty = 0, want_exit = 0, k;
-        if (a_dun != cur_dun) { memset(avis, 0, sizeof avis); a_dun = cur_dun; }
+        if (a_dun != cur_dun) { memset(avis, 0, sizeof avis); a_dun = cur_dun; a_lock = -1; }
         for (i = 0; i < nfnode; i++) { int dx = fnode[i].x - px_, dy = fnode[i].y - py_; if (dx * dx + dy * dy < 16 * 16) avis[i] = 1; }
         if (field_menu) { if (fmsel != 2) return K_DOWN; return K_OK; }
         if (near_put()) return K_OK;
+        /* 정한 목표는 닿거나 포기할 때까지 유지 (가까운 상자가 바뀌며 왔다갔다 하는 것 방지) */
+        if (a_lock >= 0 && a_lockn++ < 300) {
+            int still = 0;
+            if (a_lockput) { for (i = 0; i < nfput; i++) if (fput[i].id == a_lockput && !R.putgot[a_lockput]) still = 1; }
+            else if (!avis[a_lock]) still = 1;
+            if (still) { k = a_bfs(a_tx, a_ty); if (k) return k; }
+        } else if (a_lock >= 0) {           /* 너무 오래 걸림: 포기 */
+            fprintf(stderr, "AUTO-TIMEOUT dun%d lock %d put %d\n", cur_dun, a_lock, a_lockput);
+            if (a_lockput) R.putgot[a_lockput] = 1; else avis[a_lock] = 1;
+        }
+        a_lock = -1;
         for (i = 0; i < nfput; i++) {           /* 상자 */
             int id = fput[i].id, d;
             if (id <= 0 || id >= MAXPUT || R.putgot[id] || (fput[i].kind != 1 && fput[i].kind != 2)) continue;
@@ -942,20 +985,33 @@ int rpg_autokey(void)
             if (d < bd) { bd = d; best = i; tx = fnode[i].x; ty = fnode[i].y; }
         }
         if (best < 0) { int hp = 0, mh = 0; for (i = 0; i < S.nparty; i++) { hp += S.mem[S.party[i]].hp; mh += S.mem[S.party[i]].mhp; } if (hp * 10 < mh * 8) best = -2; }
+        if (best == -1) for (i = 0; i < nfput; i++) {  /* 목적지 */
+            int id = fput[i].id;
+            if (!is_goal(fput[i].kind) || id <= 0 || id >= MAXPUT || R.putgot[id] || !goal_dun()) continue;
+            best = i; tx = fput[i].x; ty = fput[i].y; break;
+        }
         if (best == -1) for (i = 0; i < nfput; i++) {  /* 심볼/보스 */
             int id = fput[i].id;
             if ((fput[i].kind != 9 && fput[i].kind != 10) || id <= 0 || R.putgot[id]) continue;
             if ((fput[i].kind == 9 ? dun[cur_dun].sym : dun[cur_dun].boss) <= 0) continue;
             best = i; tx = fput[i].x; ty = fput[i].y; break;
         }
-        if (best < 0) { want_exit = 1; a_gen++; tx = fnode[0].x; ty = fnode[0].y; if (at_exit()) return K_OK; }
+        if (best < 0 && cur_dun == 3) { static int once; if (!once++) { fprintf(stderr, "AUTO-EXIT avis:"); for (i = 0; i < nfnode; i++) fprintf(stderr, " %d", avis[i]); fprintf(stderr, " puts:"); for (i = 0; i < nfput; i++) fprintf(stderr, " %d/%d/%d", fput[i].id, fput[i].kind, R.putgot[fput[i].id]); fprintf(stderr, "\n"); } }
+        if (best < 0) { want_exit = 1; a_gen++; if (best == -1) a_done[cur_dun] = 1; tx = fnode[0].x; ty = fnode[0].y; if (at_exit()) return K_OK; }
+        if (best >= 0 && !want_exit) {
+            int j; a_lock = best; a_lockput = 0; a_tx = tx; a_ty = ty; a_lockn = 0;
+            for (j = 0; j < nfput; j++) if (fput[j].x == tx && fput[j].y == ty) a_lockput = fput[j].id;
+            if (a_lockput) a_lock = 0;
+        }
         k = a_bfs(tx, ty);
-        if (!k) { if (want_exit) return K_OK; for (i = 0; i < nfnode; i++) if (fnode[i].x == tx && fnode[i].y == ty) avis[i] = 1; for (i = 0; i < nfput; i++) if (fput[i].x == tx && fput[i].y == ty && fput[i].id > 0 && fput[i].id < MAXPUT) R.putgot[fput[i].id] = 1; return 0; }
+        { static int cnt; if (++cnt % (cur_dun == 3 ? 10 : 500) == 1) fprintf(stderr, "AUTO-FIELD dun%d pos %d,%d target %d,%d best %d exit%d k%d\n", cur_dun, px_, py_, tx, ty, best, want_exit, k); }
+        if (!k) { fprintf(stderr, "AUTO-GIVEUP dun%d target %d,%d pos %d,%d\n", cur_dun, tx, ty, px_, py_); if (want_exit) return K_OK; for (i = 0; i < nfnode; i++) if (fnode[i].x == tx && fnode[i].y == ty) avis[i] = 1; for (i = 0; i < nfput; i++) if (fput[i].x == tx && fput[i].y == ty && fput[i].id > 0 && fput[i].id < MAXPUT) R.putgot[fput[i].id] = 1; return 0; }
         return k;
     }
     if (mode == M_WORLD) {
         int tmp[256], target, i, n;
         if (wm == WM_TOP) {
+            { static int cnt; if (++cnt % 300 == 1) { int j, ne = event_list(tmp, 64); fprintf(stderr, "AUTO-TOP cont%d ev%d:", R.cont, ne); for (j = 0; j < ne; j++) fprintf(stderr, " %d", tmp[j]); for (j = 3104; j <= 3110; j++) fprintf(stderr, " f%d=%d", j, fget(j)); fprintf(stderr, "\n"); } }
             n = info_list(tmp, 256);
             target = -1;
             if (event_list(tmp + 128, 64)) target = 0;
@@ -965,7 +1021,7 @@ int rpg_autokey(void)
             if (target < 0) {
                 n = dun_list(tmp, 64);
                 target = 3;
-                for (i = 0; i < n; i++) if (!R.dclear[tmp[i]] && (dun[tmp[i]].boss || dun[tmp[i]].sym)) target = 2;
+                for (i = 0; i < n; i++) if (!R.dclear[tmp[i]] && !a_done[tmp[i]]) target = 2;
             }
             if (wsel != target) return wsel < target ? K_DOWN : K_UP;
             fprintf(stderr, "AUTO-WORLD cont%d pick %d\n", R.cont, target);
@@ -975,6 +1031,7 @@ int rpg_autokey(void)
         if (wm == WM_EVENT) { a_gen++; return nwlist ? K_OK : K_BACK; }
         if (wm == WM_INFOVIEW) return K_BACK;
         if (wm == WM_INFO) {
+            { static int cnt; if (++cnt % 50 == 1) { int j; fprintf(stderr, "AUTO-INFO n%d:", nwlist); for (j = 0; j < nwlist && j < 12; j++) fprintf(stderr, " %d%s", wlist[j], fget(3000 + wlist[j]) ? "v" : ""); fprintf(stderr, "\n"); } }
             for (i = 0; i < nwlist; i++) if (!fget(3000 + wlist[i])) break;
             if (i == nwlist) return K_BACK;
             if (wsel != i) return wsel < i ? K_DOWN : K_UP;
@@ -982,7 +1039,7 @@ int rpg_autokey(void)
             return K_OK;
         }
         if (wm == WM_DUN) {
-            for (i = 0; i < nwlist; i++) if (!R.dclear[wlist[i]] && (dun[wlist[i]].boss || dun[wlist[i]].sym)) break;
+            for (i = 0; i < nwlist; i++) if (!R.dclear[wlist[i]] && !a_done[wlist[i]]) break;
             if (i == nwlist) return K_BACK;
             if (wsel != i) return wsel < i ? K_DOWN : K_UP;
             a_gen++;
