@@ -1226,6 +1226,12 @@ int rpg_autokey(void)
             d = abs(fput[i].x - px_) + abs(fput[i].y - py_);
             if (d < bd) { bd = d; best = i; tx = fput[i].x; ty = fput[i].y; }
         }
+        if (best < 0) for (i = 0; i < nfput; i++) {  /* 심볼/보스 */
+            int id = fput[i].id;
+            if ((fput[i].kind != 9 && fput[i].kind != 10) || id <= 0 || R.putgot[id]) continue;
+            if ((fput[i].kind == 9 ? dun[cur_dun].sym : dun[cur_dun].boss) <= 0) continue;
+            best = i; tx = fput[i].x; ty = fput[i].y; break;
+        }
         if (best < 0) for (i = 1; i < nfnode; i++) if (!avis[i]) {   /* 안 가본 지점 */
             int d = abs(fnode[i].x - px_) + abs(fnode[i].y - py_);
             if (d < bd) { bd = d; best = i; tx = fnode[i].x; ty = fnode[i].y; }
@@ -1234,12 +1240,6 @@ int rpg_autokey(void)
         if (best == -1) for (i = 0; i < nfput; i++) {  /* 목적지 */
             int id = fput[i].id;
             if (!is_goal(fput[i].kind) || id <= 0 || id >= MAXPUT || R.putgot[id] || !goal_dun()) continue;
-            best = i; tx = fput[i].x; ty = fput[i].y; break;
-        }
-        if (best == -1) for (i = 0; i < nfput; i++) {  /* 심볼/보스 */
-            int id = fput[i].id;
-            if ((fput[i].kind != 9 && fput[i].kind != 10) || id <= 0 || R.putgot[id]) continue;
-            if ((fput[i].kind == 9 ? dun[cur_dun].sym : dun[cur_dun].boss) <= 0) continue;
             best = i; tx = fput[i].x; ty = fput[i].y; break;
         }
         if (best < 0 && cur_dun == 3) { static int once; if (!once++) { fprintf(stderr, "AUTO-EXIT avis:"); for (i = 0; i < nfnode; i++) fprintf(stderr, " %d", avis[i]); fprintf(stderr, " puts:"); for (i = 0; i < nfput; i++) fprintf(stderr, " %d/%d/%d", fput[i].id, fput[i].kind, R.putgot[fput[i].id]); fprintf(stderr, "\n"); } }
