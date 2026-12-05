@@ -134,6 +134,100 @@ static int goto_target(const wchar_t *t0)
     return 1;
 }
 
+/* ---------- 살아 있는 듯한 얼굴 (눈 깜빡임·말할 때 입) ----------
+   chara\<이름>\얼굴.txt : 눈 x0 y0 x1 y1 x0 y0 x1 y1 / 입 x0 y0 x1 y1 / 크기 w h (원래 그림 좌표) */
+typedef struct {
+    wchar_t name[NAMEMAX];
+    int ok, ne, eye[2][4], hasm, mo[4], ow, oh;
+    int dx, dy, dw, dh, drawn, dim;        /* 이번 장면에서 그려진 자리 */
+    u16 skin[2], lash[2], mcol;
+    int blink;                             /* 0 이면 뜬 눈, 1~4 감는 중 */
+    int bwait;
+} Face;
+static Face face[4];
+static void face_load(Face *f, const wchar_t *name)
+{
+    wchar_t p[260], *txt, *q, *l;
+    w_cpy(f->name, name, NAMEMAX);
+    f->ok = f->ne = f->hasm = 0; f->ow = f->oh = 0;
+    w_cpy(p, L"chara\\", 260); w_cat(p, name, 260);
+    {
+        wchar_t full[260];
+        path_of(full, p, L"얼굴", L".txt");
+        txt = load_text(full, NULL);
+    }
+    if (!txt) return;
+    q = txt;
+    while (*q) {
+        l = q; while (*q && *q != '\n') q++;
+        if (*q) *q++ = 0;
+        l = w_trim(l);
+        wchar_t *t[10];
+        int n = w_split(l, ' ', t, 10), k;
+        if (n >= 9 && w_eq(t[0], L"눈")) { for (k = 0; k < 8; k++) f->eye[k / 4][k % 4] = w_atoi(t[1 + k]); f->ne = 2; }
+        else if (n >= 5 && w_eq(t[0], L"입")) { for (k = 0; k < 4; k++) f->mo[k] = w_atoi(t[1 + k]); f->hasm = 1; }
+        else if (n >= 3 && w_eq(t[0], L"크기")) { f->ow = w_atoi(t[1]); f->oh = w_atoi(t[2]); }
+    }
+    free(txt);
+    f->ok = f->ne && f->ow > 0 && f->oh > 0;
+    f->bwait = 40 + rnd(80);
+}
+/* 그림 좌표 -> 화면 좌표 */
+static int fxs(Face *f, int x) { return f->dx + x * f->dw / f->ow; }
+static int fys(Face *f, int y) { return f->dy + y * f->dh / f->oh; }
+static u16 scene_px(int x, int y) { if (x < 0) x = 0; if (y < 0) y = 0; if (x >= GW) x = GW - 1; if (y >= GH) y = GH - 1; return scene[y * GW + x]; }
+static int lum565(u16 c) { return ((c >> 11) & 31) * 2 + ((c >> 5) & 63) + (c & 31) * 2 / 3; }
+static void face_sample(Face *f)
+{
+    int e;
+    for (e = 0; e < 2; e++) {
+        int x0 = fxs(f, f->eye[e][0]), y0 = fys(f, f->eye[e][1]), x1 = fxs(f, f->eye[e][2]), y1 = fys(f, f->eye[e][3]);
+        int cx = (x0 + x1) / 2, x, y, best = 999;
+        /* 살색: 두 눈 사이(콧등) 눈 높이에서 (앞머리·볼터치를 피함) */
+        { int mx = (fxs(f, f->eye[0][2]) + fxs(f, f->eye[1][0])) / 2, my = (fys(f, f->eye[0][1]) + fys(f, f->eye[0][3])) / 2;
+          f->skin[e] = scene_px(mx, my); }
+        (void)cx;
+        f->lash[e] = RGB565(40, 24, 30);
+        for (y = y0; y <= y0 + (y1 - y0) / 3; y++) for (x = x0; x <= x1; x++) { u16 c = scene_px(x, y); int L = lum565(c); if (L < best) { best = L; f->lash[e] = c; } }
+    }
+    if (f->hasm) { u16 c = scene_px((fxs(f, f->mo[0]) + fxs(f, f->mo[2])) / 2, fys(f, f->mo[1]) - 1); (void)c; }
+    f->mcol = f->dim ? RGB565(60, 24, 28) : RGB565(120, 44, 52);
+}
+static void face_draw(Face *f, int talking)
+{
+    int e;
+    if (!f->ok || !f->drawn) return;
+    if (f->blink) {
+        int ph = f->blink == 2 || f->blink == 3 ? 2 : 1;   /* 1 = 반쯤, 2 = 다 감음 */
+        for (e = 0; e < 2; e++) {
+            int x0 = fxs(f, f->eye[e][0]), y0 = fys(f, f->eye[e][1]), x1 = fxs(f, f->eye[e][2]), y1 = fys(f, f->eye[e][3]);
+            int h = y1 - y0, ly = ph == 2 ? y0 + h * 3 / 5 : y0 + h * 2 / 5, w = x1 - x0, x;
+            fill(x0, y0, w + 1, (ph == 2 ? h : ly - y0) + 1, f->skin[e]);
+            for (x = x0; x <= x1; x++) {          /* 아래로 둥근 속눈썹 줄 */
+                int t = (x - x0) * 2 - w, d = w ? (t * t) * 2 / (w * w) : 0;
+                fill(x, ly - 1 - (ph == 2 ? d : 0) + (ph == 2 ? 2 : 0), 1, 2, f->lash[e]);
+            }
+        }
+    }
+    if (talking && f->hasm) {
+        int x0 = fxs(f, f->mo[0]), y0 = fys(f, f->mo[1]), x1 = fxs(f, f->mo[2]), y1 = fys(f, f->mo[3]);
+        int cx = (x0 + x1) / 2, cy = (y0 + y1) / 2 + 1, rw = (x1 - x0) / 3 + 1, rh = (y1 - y0) / 3 + 1, y;
+        for (y = -rh; y <= rh; y++) { int hw = rw * (rh * rh - y * y) / (rh * rh) + (y < rh ? 1 : 0); fill(cx - hw, cy + y, hw * 2 + 1, 1, f->mcol); }
+    }
+}
+/* 매 틱: 깜빡임 진행. 다시 그려야 하면 1 */
+static int face_tick(void)
+{
+    int i, r = 0;
+    for (i = 0; i < 4; i++) {
+        Face *f = &face[i];
+        if (!sl[i].on || !f->ok) continue;
+        if (f->blink) { if (++f->blink > 4) { f->blink = 0; f->bwait = 50 + rnd(90); } r = 1; }
+        else if (--f->bwait <= 0) { f->blink = 1; r = 1; }
+    }
+    return r;
+}
+
 /* ---------- 장면 그리기 ---------- */
 static int slot_x(int pos, int w)
 {
@@ -162,7 +256,13 @@ static void compose(void)
             c = img_get(sub, sl[i].ex, FIT_CHARA, GW * 9 / 10, chh);
         }
         dim = !G.no_dim && any_speaker && !w_eq(sl[i].name, speaker) ? 1 : 0;
-        if (c) img_draw(c, slot_x(sl[i].pos, c->w), GH - c->h, dim, 256);
+        if (!w_eq(face[i].name, sl[i].name)) face_load(&face[i], sl[i].name);
+        face[i].drawn = 0;
+        if (c) {
+            img_draw(c, slot_x(sl[i].pos, c->w), GH - c->h, dim, 256);
+            face[i].dx = slot_x(sl[i].pos, c->w); face[i].dy = GH - c->h; face[i].dw = c->w; face[i].dh = c->h;
+            face[i].drawn = 1; face[i].dim = dim;
+        }
         else {   /* 그림이 없을 때: 자리 표시 */
             int w = GW / 4, h = chh * 2 / 3, x = slot_x(sl[i].pos, w), y = GH - h;
             wchar_t t[NAMEMAX * 2];
@@ -173,6 +273,7 @@ static void compose(void)
             text(x + w / 2, y + 26, t, C_YEL, T_CENTER | T_SHADOW);
         }
     }
+    for (i = 0; i < 4; i++) if (sl[i].on && face[i].ok && face[i].drawn) face_sample(&face[i]);
     FB = save;
     sdirty = 0;
 }
@@ -196,7 +297,13 @@ void vn_scene_render(void)
             d = (d + (((s - d) * a5) >> 5)) & 0x07E0F81F;
             FB[i] = (u16)(d | (d >> 16));
         }
-    } else memcpy(FB, scene, n * 2);
+    } else {
+        memcpy(FB, scene, n * 2);
+        if (!G.no_live) {
+            int talk = wstate == W_TEXT && (treveal < tpagechars || snd_voice_playing()) && ((tickn >> 2) & 1);
+            for (i = 0; i < 4; i++) if (sl[i].on) face_draw(&face[i], talk && speaker[0] && w_eq(sl[i].name, speaker));
+        }
+    }
     if (shake) {
         int dx = (shake & 1) ? 4 : -4, y;
         for (y = 0; y < GH; y++) {
@@ -724,6 +831,10 @@ int vn_tick(void)
         if ((tickn & 7) == 0) r = 1;   /* ▼ 깜빡임 */
     }
     if (wstate == W_CHOICE && (tickn & 7) == 0) r = 1;
+    if (!G.no_live) {
+        if (face_tick()) r = 1;
+        if (wstate == W_TEXT && (treveal < tpagechars || snd_voice_playing()) && (tickn & 3) == 0) r = 1;   /* 입 */
+    }
     return r;
 }
 

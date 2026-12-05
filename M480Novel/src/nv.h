@@ -194,6 +194,7 @@ typedef struct {
     wchar_t party[96], money[16];
     int chara_h, gold0, title_text, battle_side, rpg, orig;
     int no_dim;                          /* 말 안 하는 인물 어둡게 안 함 */
+    int no_live;                         /* 눈 깜빡임·입 움직임 끔 */
 } GameDef;
 
 extern GameDef G;
