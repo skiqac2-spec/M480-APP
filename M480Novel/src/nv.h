@@ -23,6 +23,8 @@ void nv_init(int w, int h, u16 *fb, unsigned seed);
 void nv_key(int k);
 void nv_keyup(int k);
 void nv_tap(int x, int y);
+int  nv_rawkey(int vk, int down);  /* 물리 키 (가상 키 코드). 처리했으면 1 */
+void nv_touch(int x, int y, int ph);   /* 0 닿음 1 움직임 2 뗌 */
 int  nv_tick(void);          /* 50ms 마다, 다시 그려야 하면 1 */
 void nv_render(void);
 int  nv_wants_quit(void);
@@ -49,6 +51,7 @@ void plat_delete(const wchar_t *path);
 /* dir 안의 항목 이름을 콜백으로 (dirs=1: 폴더만, 0: 파일만) */
 int  plat_listdir(const wchar_t *dir, int dirs, void (*cb)(const wchar_t *name, void *u), void *u);
 u32  plat_ms(void);
+int  plat_keydown(int vk);                 /* 물리 키가 지금 눌려 있나 (모르면 0) */
 void plat_log(const char *s);
 
 /* ---------- 소리 (audio.c) ---------- */
@@ -173,6 +176,7 @@ typedef struct {
     wchar_t id[NAMEMAX], name[NAMEMAX], img[NAMEMAX];
     wchar_t tf_name[NAMEMAX], tf_img[NAMEMAX];
     int tf_rate;
+    int bvo, bvo_tf;                   /* 전투 음성 번호 (voice\\B000<번호>.., 변신 B100<번호>..) */
     int lv0, hp0, sp0, atk0, def0, mag0, spd0;
     int ghp, gsp, gatk, gdef, gmag, gspd;
     int learn_sk[12], learn_lv[12], nlearn;
@@ -249,6 +253,17 @@ enum { M_SELECT = 1, M_TITLE, M_VN, M_MENU, M_BATTLE, M_MAP, M_DUNGEON, M_SHOP, 
 extern int mode, tickn;
 void set_mode(int m);
 extern int cfg_speed, cfg_auto, cfg_bgm, cfg_se, cfg_voice;
+/* 입력 (input.c) */
+enum { KA_UP, KA_DOWN, KA_LEFT, KA_RIGHT, KA_OK, KA_BACK, KA_MENU, KA_AUTO, KA_SKIP, NKA };
+extern int keymap[NKA][2], key_capture, key_held_src, cfg_pad, cfg_pad_size, cfg_pad_alpha;
+extern const wchar_t *ka_name[NKA];
+void keymap_default(void);
+void input_load(void);
+void input_save(void);
+void key_name(int vk, wchar_t *o, int max);
+void pad_render(void);
+int  pad_visible(void);
+int  input_tick(void);
 void cfg_save(void);
 void se_ok(void);
 void se_cur(void);

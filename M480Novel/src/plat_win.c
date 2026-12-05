@@ -162,6 +162,7 @@ int plat_listdir(const wchar_t *dir, int dirs, void (*cb)(const wchar_t *, void 
     return n;
 }
 u32 plat_ms(void) { return GetTickCount(); }
+int plat_keydown(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
 
 /* 시작 기록 (기기에서 안 켜질 때 원인 찾기용) */
 void plat_log(const char *msg)
@@ -374,13 +375,18 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         EndPaint(h, &ps);
         return 0;
     }
-    case WM_LBUTTONDOWN: {
-        int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
-        if (dstW > 0 && dstH > 0 && x >= dstX && y >= dstY && x < dstX + dstW && y < dstY + dstH) {
-            nv_tap((x - dstX) * GW / dstW, (y - dstY) * GH / dstH);
-            redraw();
-            if (nv_wants_quit()) DestroyWindow(h);
-        }
+    case WM_LBUTTONDOWN: case WM_MOUSEMOVE: case WM_LBUTTONUP: {
+        static int down;
+        int x = (short)LOWORD(lp), y = (short)HIWORD(lp), gx, gy;
+        if (dstW <= 0 || dstH <= 0) return 0;
+        if (msg == WM_MOUSEMOVE && (!down || !(wp & MK_LBUTTON))) return 0;
+        gx = (x - dstX) * GW / dstW; gy = (y - dstY) * GH / dstH;
+        if (gx < 0) gx = 0; if (gy < 0) gy = 0; if (gx >= GW) gx = GW - 1; if (gy >= GH) gy = GH - 1;
+        if (msg == WM_LBUTTONDOWN) { down = 1; SetCapture(h); nv_touch(gx, gy, 0); }
+        else if (msg == WM_MOUSEMOVE) nv_touch(gx, gy, 1);
+        else { if (!down) return 0; down = 0; ReleaseCapture(); nv_touch(gx, gy, 2); }
+        redraw();
+        if (nv_wants_quit()) DestroyWindow(h);
         return 0;
     }
     case WM_HOTKEY:
@@ -391,6 +397,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         }
         break;
     case WM_KEYUP:
+        if (wp == 0xE5 && pImmGetVirtualKey) wp = pImmGetVirtualKey(h);
+        if (nv_rawkey((int)wp, 0)) redraw();
         return 0;
     case WM_KEYDOWN: {
         int k;
@@ -399,6 +407,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         if (wp == VK_F4) { nv_suspend(); softkeys(h, 0); DestroyWindow(h); return 0; }   /* 종료 버튼: 저장하고 끝 */
         if (wp == VK_F3) return 0;
 #endif
+        if (nv_rawkey((int)wp, 1)) { redraw(); if (nv_wants_quit()) DestroyWindow(h); return 0; }
         k = mapkey(wp);
         if (k) { nv_key(k); redraw(); }
         if (nv_wants_quit()) DestroyWindow(h);
@@ -485,7 +494,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmd, int show)
     redraw();
     ShowWindow(hwnd, show);
     UpdateWindow(hwnd);
-    SetTimer(hwnd, 1, 50, NULL);
+    SetTimer(hwnd, 1, 25, NULL);
     while (GetMessageW(&m, NULL, 0, 0)) {
         TranslateMessage(&m);
         DispatchMessageW(&m);

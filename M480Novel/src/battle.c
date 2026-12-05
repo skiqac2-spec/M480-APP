@@ -97,7 +97,7 @@ static int nacts, cur_act;
 
 /* 메시지 + 효과 */
 enum { EV_NONE, EV_BLINK, EV_SHAKE, EV_DIE, EV_FLASH_P, EV_FLASH_ALL, EV_SE, EV_PACT, EV_EACT, EV_PKO, EV_WIN };
-typedef struct { wchar_t t[96]; int ev, arg, val; const wchar_t *se; u16 col; } Msg;
+typedef struct { wchar_t t[96]; int ev, arg, val; const wchar_t *se; u16 col; wchar_t vo[12]; } Msg;
 static int pending_val;
 static Msg mq[24];
 static int nmq, mshow, mtimer;
@@ -107,9 +107,61 @@ static int shake, flashall, endstate;
 static u16 flash_col;
 static int result_win;
 
+/* ---------- 전투 음성 (원작 voice\\B000xxxxx) ----------
+   voice\\전투음성.txt : "B0001 19 01234" = 넵튠 19번(작은 피해) 변형 0~4
+   번호: 0~14 공격·기술, 17 교대, 18 변신, 19 작은 피해, 20 큰 피해, 21 쓰러짐, 22 부활,
+         23 도구, 24 회복, 29 싸움 시작, 30 강적, 31~33 승리, 34 도망, 35 레벨 업, 37 보물 */
+static Member *pm(int i) { return &S.mem[S.party[i]]; }
+static char bv_var[2][10][48][11];
+static int bv_loaded;
+static wchar_t pend_vo[12];
+static void bv_load(void)
+{
+    wchar_t p[260], *txt, *q;
+    bv_loaded = 1;
+    memset(bv_var, 0, sizeof bv_var);
+    path_of(p, L"voice", L"전투음성", L".txt");
+    txt = load_text(p, NULL);
+    if (!txt) return;
+    for (q = txt; *q;) {
+        wchar_t *l = q, *f[4];
+        int n;
+        while (*q && *q != '\n') q++;
+        if (*q) *q++ = 0;
+        l = w_trim(l);
+        if (l[0] != 'B') continue;
+        n = w_split(l, ' ', f, 4);
+        if (n >= 3 && wcslen(f[0]) == 5) {
+            int k = f[0][1] == '1' ? 1 : 0, c = f[0][4] - '0', cat = w_atoi(f[1]), j;
+            if (c < 0 || c > 9 || cat < 0 || cat >= 48) continue;
+            for (j = 0; f[2][j] && j < 10; j++) bv_var[k][c][cat][j] = (char)f[2][j];
+        }
+    }
+    free(txt);
+}
+/* 파티 i 의 음성 하나를 다음 메시지에 붙임 */
+static void bvoice(int i, int cat)
+{
+    MemberDef *d;
+    int k = 0, c, n;
+    const char *v;
+    if (!bv_loaded) bv_load();
+    if (i < 0 || i >= S.nparty || cat < 0 || cat >= 48) return;
+    d = &mdefs[pm(i)->def];
+    c = d->bvo;
+    if (bp[i].tf && d->bvo_tf > 0 && bv_var[1][d->bvo_tf][cat][0]) { k = 1; c = d->bvo_tf; }
+    if (c <= 0 || c > 9 || !bv_var[k][c][cat][0]) return;
+    v = bv_var[k][c][cat]; n = (int)strlen(v);
+    w_cpy(pend_vo, k ? L"B100" : L"B000", 12);
+    pend_vo[4] = (wchar_t)('0' + c); pend_vo[5] = (wchar_t)('0' + cat / 10); pend_vo[6] = (wchar_t)('0' + cat % 10);
+    pend_vo[7] = (wchar_t)v[rnd(n)]; pend_vo[8] = 0;
+}
+static void bvoice_any(int cat) { int c[4], n = 0, i; for (i = 0; i < S.nparty && i < 4; i++) if (pm(i)->hp > 0) c[n++] = i; if (n) bvoice(c[rnd(n)], cat); }
+
 static void say_(const wchar_t *t, int ev, int arg, const wchar_t *se)
 {
     if (nmq >= 24) return;
+    w_cpy(mq[nmq].vo, pend_vo, 12); pend_vo[0] = 0;
     w_cpy(mq[nmq].t, t, 96);
     josa_fix(mq[nmq].t);
     mq[nmq].ev = ev; mq[nmq].arg = arg; mq[nmq].se = se; mq[nmq].col = 0;
@@ -144,7 +196,6 @@ static const wchar_t *se_path(const wchar_t *n)
     return p[k];
 }
 
-static Member *pm(int i) { return &S.mem[S.party[i]]; }
 static int p_alive(int i) { return i < S.nparty && pm(i)->hp > 0; }
 static int any_party(void) { int i; for (i = 0; i < S.nparty; i++) if (p_alive(i)) return 1; return 0; }
 static int any_enemy(void) { int i; for (i = 0; i < nen; i++) if (en[i].alive) return 1; return 0; }
@@ -275,6 +326,8 @@ void battle_start(const wchar_t *list, int isboss, const wchar_t *bg, int noesca
     if (side) layout_side(); else layout();
     nmq = mshow = 0; nmwin = 0;
     shake = flashall = 0; endstate = 0;
+    pend_vo[0] = 0;
+    bvoice_any(isboss ? 30 : 29);
     if (nen == 1) sayf(0, 0, NULL, L"%s이(가) 나타났다!", en[0].name);
     else sayf(0, 0, NULL, L"%s 무리가 나타났다!", ed(0)->name);
     phase = P_MSG; ret_phase = P_CMD;
@@ -310,6 +363,8 @@ static void hit_party(int i, int dmg, const wchar_t *se)
     if (dmg < 0) dmg = 0;
     m->hp -= dmg;
     pending_val = dmg > 0 ? dmg : -1;
+    if (dmg > 0 && m->hp > 0) bvoice(i, dmg * 4 > m->mhp ? 20 : 19);
+    if (dmg > 0 && m->hp <= 0) bvoice(i, 21);
     if (dmg > 0) sayf(EV_SHAKE, i, se, L"%s은(는) %d의 피해를 입었다!", p_name(i), dmg);
     else sayf(EV_SHAKE, i, NULL, L"%s은(는) 피해를 입지 않았다!", p_name(i));
     if (m->hp <= 0) { m->hp = 0; bp[i].tf = 0; sayf(EV_PKO, i, NULL, L"%s은(는) 쓰러졌다…", p_name(i)); }
@@ -372,6 +427,7 @@ static void use_effect(int who, Skill *s, int tgt, int isitem)
             if (m->hp > 0) { sayf(0, 0, NULL, L"그러나 아무 일도 일어나지 않았다."); break; }
             m->hp = m->mhp * (pw ? pw : 50) / 100;
             if (m->hp < 1) m->hp = 1;
+            bvoice(tgt, 22);
             sayf(EV_FLASH_P, tgt, se, L"%s이(가) 다시 일어났다!", p_name(tgt));
         }
         break;
@@ -426,6 +482,7 @@ static void do_act(Act *a)
             if (t < 0 || !en[t].alive) t = rand_alive_enemy();
             if (t < 0) return;
             pending_val = 10 + t;
+            { static const int ac[5] = { 0, 1, 3, 4, 7 }; bvoice(i, ac[rnd(5)]); }
             sayf(EV_PACT, i, NULL, L"%s의 공격!", p_name(i));
             if (rnd(24) == 0) {
                 int d = G.orig ? var(p_atk(i) * 6) : var(p_atk(i));
@@ -445,6 +502,7 @@ static void do_act(Act *a)
             if (m->sp < s->sp) { sayf(0, 0, NULL, L"%s은(는) %s을(를) 쓰려 했지만 SP가 모자라다!", p_name(i), s->name); break; }
             m->sp -= s->sp;
             pending_val = s->type == SK_ATTACK ? (s->target == TG_ENEMIES ? 1009 : 1010 + (a->tgt < 0 ? 0 : a->tgt)) : 1000;
+            bvoice(i, s->type == SK_ATTACK ? 10 + rnd(5) : s->type == SK_TRANSFORM ? 18 : (s->type == SK_HEAL || s->type == SK_SPHEAL || s->type == SK_REVIVE) ? 24 : 2 + rnd(3) * 2);
             sayf(EV_PACT, i, NULL, L"%s은(는) %s을(를) 사용했다!", p_name(i), s->name);
             use_effect(i, s, a->tgt, 0);
             break;
@@ -454,6 +512,7 @@ static void do_act(Act *a)
             if (inv_count(a->sk) <= 0) { sayf(0, 0, NULL, L"%s이(가) 이제 없다!", s->name); break; }
             inv_add(a->sk, -1);
             pending_val = 2000;
+            bvoice(i, 23);
             sayf(EV_PACT, i, NULL, L"%s은(는) %s을(를) 사용했다!", p_name(i), s->name);
             use_effect(i, s, a->tgt, 1);
             break;
@@ -521,6 +580,11 @@ static void win_battle(void)
     for (i = 0; i < nen; i++) { exp += ed(i)->exp; gold += ed(i)->gold; }
     play_bgm_name(G.bgm_win[0] ? G.bgm_win : NULL);
     nmwin = 0;
+    {
+        int low = 0, full = 1;
+        for (i = 0; i < S.nparty; i++) { Member *mm = pm(i); if (mm->hp <= 0 || mm->hp * 10 < mm->mhp * 3) low = 1; if (mm->hp * 10 < mm->mhp * 8) full = 0; }
+        bvoice_any(low ? 33 : full ? 31 : 32);
+    }
     sayf(EV_WIN, 0, NULL, L"적을 모두 물리쳤다!");
     if (exp) sayf(0, 0, NULL, L"경험치 %d을(를) 얻었다.", exp);
     if (gold) { S.gold += gold; sayf(0, 0, NULL, L"%d%s을(를) 손에 넣었다.", gold, G.money); }
@@ -528,7 +592,12 @@ static void win_battle(void)
         Enemy *e = ed(i);
         if (e->drop >= 0 && rnd(100) < e->droprate) { inv_add(e->drop, 1); sayf(0, 0, NULL, L"%s을(를) 손에 넣었다!", items[e->drop].name); }
     }
-    n = party_gain_exp(exp, m, 8);
+    {
+        int lv0[4], k;
+        for (k = 0; k < S.nparty && k < 4; k++) lv0[k] = pm(k)->lv;
+        n = party_gain_exp(exp, m, 8);
+        for (k = 0; k < S.nparty && k < 4; k++) if (pm(k)->lv > lv0[k]) { bvoice(k, 35); break; }
+    }
     for (i = 0; i < n; i++) sayf(0, 0, se_path(G.se_heal), L"%s", m[i]);
     endstate = 1;
 }
@@ -560,7 +629,7 @@ static void next_act(void)
             ok = rnd(100) < 50 + (ps - es) * 3 + flee_try * 15;
             flee_try++;
             nmwin = 0;
-            if (ok) { sayf(0, 0, NULL, L"무사히 도망쳤다!"); endstate = 3; phase = P_MSG; ret_phase = P_END; return; }
+            if (ok) { bvoice_any(34); sayf(0, 0, NULL, L"무사히 도망쳤다!"); endstate = 3; phase = P_MSG; ret_phase = P_END; return; }
             sayf(0, 0, NULL, L"그러나 돌아서 도망칠 수 없었다!");
             phase = P_MSG; ret_phase = P_EXEC;
             return;
@@ -595,6 +664,10 @@ static void show_next_msg(void)
     if (nmwin >= 4) { memmove(mwin, mwin + 1, sizeof(mwin[0]) * 3); nmwin = 3; }
     w_cpy(mwin[nmwin++], m->t, 96);
     if (m->se) snd_se(m->se);
+#ifdef RPGDBG
+    if (m->vo[0]) fprintf(stderr, "VOICE %ls\n", m->vo);
+#endif
+    if (m->vo[0] && cfg_voice) { wchar_t p[260]; if (find_media(p, L"voice", m->vo, 1)) snd_voice(p); }
     if (side) {
         int i;
         Actor *a;

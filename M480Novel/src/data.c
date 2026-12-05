@@ -226,6 +226,8 @@ static void cb_party(const wchar_t *sec, const wchar_t *k, wchar_t *v, int line,
     else if (K(k, L"변신그림", NULL)) w_cpy(m->tf_img, v, NAMEMAX);
     else if (K(k, L"합류이벤트", NULL)) m->join_ev = w_atoi(v);
     else if (K(k, L"변신배율", NULL)) m->tf_rate = w_atoi(v);
+    else if (K(k, L"전투음성", NULL)) m->bvo = w_atoi(v);
+    else if (K(k, L"변신음성", NULL)) m->bvo_tf = w_atoi(v);
     else err_add(L"%s %d번째 줄: 모르는 항목 '%s'", f, line, k);
 }
 

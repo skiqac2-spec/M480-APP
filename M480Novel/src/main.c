@@ -199,6 +199,7 @@ void nv_init(int w, int h, u16 *fb, unsigned seed)
     int i, n;
     GW = w; GH = h; FB = fb;
     rnd_seed(seed);
+    input_load();
     plat_exedir(ex);
     scan(ex);
     n = plat_storage_roots(roots, 6);
@@ -245,9 +246,16 @@ void nv_tap(int x, int y)
     default: ui_tap(x, y); break;
     }
 }
+int rpg_frame(void);
+/* 플랫폼은 25ms 마다 부름. 필드 움직임·터치 버튼은 매번, 나머지는 50ms 마다 */
 int nv_tick(void)
 {
+    static int ph;
     int r = 0;
+    r |= input_tick();
+    if (mode == M_FIELD) r |= rpg_frame();
+    ph ^= 1;
+    if (ph) return r;
     tickn++;
     if (err_show) { err_show--; r = 1; }
     switch (mode) {
@@ -269,6 +277,7 @@ void nv_render(void)
     case M_WORLD: case M_FIELD: rpg_render(); break;
     default: ui_render(); break;
     }
+    pad_render();
     if (err_show) {
         int st[3], ln[3], n, i;
         n = wrap_text(err_msg, GW - 12, 0, st, ln, 2);

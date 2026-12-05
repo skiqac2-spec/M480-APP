@@ -72,6 +72,7 @@ int plat_listdir(const wchar_t *d, int dirs, void (*cb)(const wchar_t *, void *)
     closedir(dd);
     return n;
 }
+int plat_keydown(int vk) { (void)vk; return 0; }
 u32 plat_ms(void) { return (u32)(clock() * 1000 / CLOCKS_PER_SEC); }
 void plat_log(const char *s) { fprintf(stderr, "[log] %s\n", s); }
 void plat_audio_lock(void) {}
@@ -98,7 +99,7 @@ static void snap(const char *name)
 static short ab[2048];
 extern int mode;
 static int lastmode;
-static void ticks(int n) { while (n--) { nv_tick(); audio_mix(ab, 1102); if (getenv("TRACE") && mode != lastmode) { fprintf(stderr, "mode %d -> %d\n", lastmode, mode); lastmode = mode; } } nv_render(); }
+static void ticks(int n) { while (n--) { nv_tick(); nv_tick(); audio_mix(ab, 1102); if (getenv("TRACE") && mode != lastmode) { fprintf(stderr, "mode %d -> %d\n", lastmode, mode); lastmode = mode; } } nv_render(); }
 static int keyname(const char *s)
 {
     static const char *nm[] = { "", "UP", "DOWN", "LEFT", "RIGHT", "OK", "BACK", "MENU", "SOFTL", "SOFTR", "AUTO", "SKIP", "LOG", "HIDE", "SAVE", "LOAD" };
@@ -121,7 +122,9 @@ int main(int argc, char **argv)
         char a[64] = "", b[64] = "";
         int x, y;
         if (line[0] == 'k' && sscanf(line + 2, "%63s", a) == 1) { int k = keyname(a); if (!k) fprintf(stderr, "bad key %s\n", a); nv_key(k); ticks(1); }
-        else if (line[0] == 't' && sscanf(line + 2, "%d %d", &x, &y) == 2) { nv_tap(x, y); ticks(1); }
+        else if (line[0] == 't' && sscanf(line + 2, "%d %d", &x, &y) == 2) { nv_touch(x, y, 0); ticks(1); nv_touch(x, y, 2); ticks(1); }
+        else if (line[0] == 'D' && sscanf(line + 2, "%d %d", &x, &y) == 2) { nv_touch(x, y, 0); ticks(1); }   /* 누르고 있기 */
+        else if (line[0] == 'U' && sscanf(line + 2, "%d %d", &x, &y) == 2) { nv_touch(x, y, 2); ticks(1); }   /* 떼기 */
         else if (line[0] == 'w' && sscanf(line + 2, "%d", &x) == 1) ticks(x);
         else if (line[0] == 's' && sscanf(line + 2, "%63s", b) == 1) { snap(b);
 #ifdef RPGDBG

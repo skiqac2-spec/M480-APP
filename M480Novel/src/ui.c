@@ -13,9 +13,12 @@ static void flash_msg(const wchar_t *m) { w_cpy(msg, m, 96); msgt = 40; }
 void ui_msg_clear(void) { msgt = 0; }
 
 /* ---------- 공용: 목록 창 ---------- */
+/* 마지막으로 그린 메뉴 상자 (터치를 그린 자리 그대로 판정하려고) */
+static int lmb_x, lmb_y, lmb_w, lmb_n = -1, lmb_top;
 static void menu_box(int x, int y, int w, const wchar_t **it, int n, int s, const wchar_t *title)
 {
     int i, top = title ? 20 : 6, h = top + n * 20 + 6 + (ui_skin() ? 8 : 0);
+    lmb_x = x; lmb_y = y; lmb_w = w; lmb_n = n; lmb_top = top;
     win(x, y, w, h);
     if (title) text(x + w / 2, y + 4, title, C_YEL, T_CENTER | T_SHADOW);
     for (i = 0; i < n; i++) {
@@ -27,9 +30,12 @@ static void menu_box(int x, int y, int w, const wchar_t **it, int n, int s, cons
 static int menu_hit(int x, int y, int w, int n, int title, int tx, int ty)
 {
     int top = title ? 20 : 6, i;
-    if (tx < x || tx >= x + w) return -1;
+    if (lmb_n == n) { x = lmb_x; y = lmb_y; w = lmb_w; top = lmb_top; }   /* 실제로 그린 자리 */
+    if (tx < x - 8 || tx >= x + w + 8) return -1;
+    if (ty < y + top - 6 || ty >= y + top + n * 20 + 6) return -1;
     i = (ty - y - top) / 20;
-    if (ty < y + top || i < 0 || i >= n) return -1;
+    if (i < 0) i = 0;
+    if (i >= n) i = n - 1;
     return i;
 }
 /* 원작 메뉴 바탕 (금속판 + 보라 십자) */
@@ -321,40 +327,73 @@ static void sl_render(void)
 }
 
 /* ---------- 설정 ---------- */
-#define NCFG 6   /* 마지막 = 돌아가기 */
-static const wchar_t *cfgn[] = { L"글자 속도", L"자동 진행 빠르기", L"음악 크기", L"효과음 크기", L"음성 크기", L"돌아가기" };
-static int *cfgv(int i) { return i == 0 ? &cfg_speed : i == 1 ? &cfg_auto : i == 2 ? &cfg_bgm : i == 3 ? &cfg_se : &cfg_voice; }
+#define NCFG 10   /* 마지막 = 돌아가기 */
+#define CFG_ROW 26
+static const wchar_t *cfgn[] = { L"글자 속도", L"자동 진행 빠르기", L"음악 크기", L"효과음 크기", L"음성 크기",
+                                 L"화면 터치 버튼", L"터치 버튼 크기", L"터치 버튼 진하기", L"키 설정", L"돌아가기" };
+static int keyscr, ksel;          /* 키 설정 화면 */
+static int *cfgv(int i) { return i == 0 ? &cfg_speed : i == 1 ? &cfg_auto : i == 2 ? &cfg_bgm : i == 3 ? &cfg_se : i == 4 ? &cfg_voice : i == 5 ? &cfg_pad : i == 6 ? &cfg_pad_size : &cfg_pad_alpha; }
+static void cfg_range(int i, int *mn, int *mx) { if (i < 2) { *mn = 1; *mx = 5; } else if (i < 5) { *mn = 0; *mx = 10; } else if (i == 5) { *mn = 0; *mx = 1; } else { *mn = 0; *mx = 2; } }
 static void cfg_adj(int d)
 {
     int *v, mx, mn;
+    if (sub == 8) { keyscr = 1; ksel = 0; se_ok(); return; }
     if (sub > NCFG - 2) return;
     v = cfgv(sub);
-    mx = sub < 2 ? 5 : 10; mn = sub < 2 ? 1 : 0;
-    *v += d;
-    if (*v < mn) *v = mn;
-    if (*v > mx) *v = mx;
+    cfg_range(sub, &mn, &mx);
+    if (sub == 5) *v ^= 1;
+    else { *v += d; if (*v < mn) *v = mn; if (*v > mx) *v = mx; }
     snd_setvol(cfg_bgm, cfg_se);
     snd_setvoice(cfg_voice);
+    if (sub >= 5) input_save();
     se_cur();
 }
-static void cfg_close(void) { cfg_save(); se_cancel(); if (ret_mode == M_TITLE) ui_title_enter(); else { set_mode(M_MENU); sel = 4; } }
+static void cfg_close(void) { cfg_save(); input_save(); se_cancel(); keyscr = 0; key_capture = -1; if (ret_mode == M_TITLE) ui_title_enter(); else { set_mode(M_MENU); sel = 4; } }
+static void keys_render(void)
+{
+    int i;
+    win(8, 8, GW - 16, GH - 16);
+    text(GW / 2, 14, L"키 설정", C_YEL, T_CENTER | T_MID | T_SHADOW);
+    for (i = 0; i <= NKA; i++) {
+        int y = 36 + i * 24;
+        if (i == ksel) win_sel(12, y - 2, GW - 24, 22);
+        if (i < NKA) {
+            wchar_t a[24], b[24], t[52];
+            text(22, y + 2, ka_name[i], C_WHITE, T_SHADOW);
+            if (key_capture == i) w_cpy(t, L"지금 누를 키를 누르세요…", 52);
+            else { key_name(keymap[i][0], a, 24); w_cpy(t, a, 52); if (keymap[i][1]) { key_name(keymap[i][1], b, 24); w_cat(t, L" / ", 52); w_cat(t, b, 52); } }
+            text(GW - 22, y + 2, t, key_capture == i ? C_ORANGE : C_YEL, T_RIGHT | T_SHADOW);
+        } else text(22, y + 2, L"처음 상태로 되돌리기", C_WHITE, T_SHADOW);
+    }
+    text(GW / 2, GH - 30, key_capture >= 0 ? L"화면을 누르면 취소" : L"항목을 누르고 쓸 키를 누르세요", C_GRAY, T_CENTER | T_SHADOW);
+}
+static void keys_ok(void)
+{
+    if (ksel == NKA) { keymap_default(); input_save(); se_ok(); return; }
+    key_capture = ksel; se_ok();
+}
 static void cfg_render(void)
 {
     int i;
     draw_under(ret_mode);
     blend(0, 0, GW, GH, C_BLACK, 120);
-    win(8, 40, GW - 16, NCFG * 34 + 14);
+    if (keyscr) { keys_render(); return; }
+    win(8, 8, GW - 16, NCFG * CFG_ROW + 14);
     for (i = 0; i < NCFG; i++) {
-        int y = 48 + i * 34;
-        if (i == sub) win_sel(12, y, GW - 24, 30);
-        text(20, y + 7, cfgn[i], C_WHITE, T_MID | T_SHADOW);
-        if (i < NCFG - 1) {
+        int y = 16 + i * CFG_ROW;
+        if (i == sub) win_sel(12, y, GW - 24, CFG_ROW - 3);
+        text(20, y + 5, cfgn[i], C_WHITE, T_MID | T_SHADOW);
+        if (i < 5) {
             int v = *cfgv(i), mx = i < 2 ? 5 : 10, k;
             wchar_t t[8];
-            for (k = 0; k < mx; k++) fill(GW - 130 + k * (110 / mx), y + 10, 110 / mx - 2, 10, k < v ? C_YEL : C_DGRAY);
+            for (k = 0; k < mx; k++) fill(GW - 130 + k * (110 / mx), y + 8, 110 / mx - 2, 9, k < v ? C_YEL : C_DGRAY);
             w_fmt(t, 8, L"%d", v);
-            text(GW - 136, y + 8, t, C_WHITE, T_RIGHT | T_SHADOW);
-        }
+            text(GW - 136, y + 6, t, C_WHITE, T_RIGHT | T_SHADOW);
+        } else if (i < 8) {
+            static const wchar_t *sz[3] = { L"작게", L"보통", L"크게" }, *al[3] = { L"흐리게", L"보통", L"진하게" };
+            const wchar_t *t = i == 5 ? (cfg_pad ? L"켬" : L"끔") : i == 6 ? sz[cfg_pad_size] : al[cfg_pad_alpha];
+            text(GW - 24, y + 5, t, C_YEL, T_RIGHT | T_MID | T_SHADOW);
+        } else if (i == 8) text(GW - 24, y + 5, L"▶", C_GRAY, T_RIGHT | T_MID | T_SHADOW);
     }
     text(GW / 2, GH - 18, L"◀ ▶ 바꾸기   뒤로: 닫기", C_GRAY, T_CENTER | T_SHADOW);
 }
@@ -826,6 +865,14 @@ void ui_key(int k)
         else if (k == K_BACK || k == K_SOFTL || k == K_SOFTR || k == K_MENU) sl_back();
         break;
     case M_CONFIG:
+        if (keyscr) {
+            if (key_capture >= 0) { if (k == K_BACK) key_capture = -1; break; }
+            if (k == K_UP && ksel > 0) { ksel--; se_cur(); }
+            else if (k == K_DOWN && ksel < NKA) { ksel++; se_cur(); }
+            else if (k == K_OK) keys_ok();
+            else if (k == K_BACK || k == K_MENU || k == K_SOFTL || k == K_SOFTR) { keyscr = 0; se_cancel(); }
+            break;
+        }
         if (k == K_UP && sub > 0) { sub--; se_cur(); }
         else if (k == K_DOWN && sub < NCFG - 1) { sub++; se_cur(); }
         else if (k == K_LEFT) cfg_adj(-1);
@@ -905,8 +952,9 @@ void ui_tap(int x, int y)
         break;
     case M_MENU:
         i = menu_hit(GW - 136, 8, 128, NMM, 1, x, y);
-        if (i >= 0) { sel = i; menu_do(i); }
-        else if (x < GW - 140) { se_cancel(); back_to(ret_mode); }
+        if (i >= 0) { if (i == sel || !ui_skin()) { sel = i; menu_do(i); } else { sel = i; se_cur(); } }
+        else if (ui_skin() ? (x >= 122 && y >= 50 && y < 50 + 4 * 52) : 0) { sel = 0; menu_do(0); }   /* 얼굴판: 상태 */
+        else if (ui_skin() ? y < 24 : x < GW - 140) { se_cancel(); back_to(ret_mode); }
         break;
     case M_SAVELOAD:
         if (y >= 44) {
@@ -916,8 +964,15 @@ void ui_tap(int x, int y)
         } else sl_back();
         break;
     case M_CONFIG:
-        i = (y - 48) / 34;
-        if (y >= 48 && i >= 0 && i < NCFG) {
+        if (keyscr) {
+            if (key_capture >= 0) { key_capture = -1; break; }
+            i = (y - 34) / 24;
+            if (y >= 34 && i >= 0 && i <= NKA) { ksel = i; keys_ok(); }
+            else if (y < 30 || y > GH - 40) { keyscr = 0; se_cancel(); }
+            break;
+        }
+        i = (y - 16) / CFG_ROW;
+        if (y >= 14 && i >= 0 && i < NCFG) {
             sub = i;
             if (i == NCFG - 1) cfg_close();
             else cfg_adj(x < GW / 2 + 20 ? -1 : 1);
