@@ -123,7 +123,7 @@ int wrap_text(const wchar_t *s, int maxw, int fl, int *st, int *ln, int maxl)
 
 /* ---------------- 이미지 ---------------- */
 typedef struct {
-    wchar_t sub[16], name[NAMEMAX];
+    wchar_t sub[48], name[NAMEMAX];
     int fit, bw, bh;
     Img im;
     u32 used;
@@ -334,7 +334,7 @@ Img *img_get(const wchar_t *sub, const wchar_t *name, int fit, int bw, int bh)
     }
     if (slot < 0) slot = 0, cfree(&cache[0]);
     c = &cache[slot];
-    w_cpy(c->sub, sub, 16); w_cpy(c->name, name, NAMEMAX);
+    w_cpy(c->sub, sub, 48); w_cpy(c->name, name, NAMEMAX);
     c->fit = fit; c->bw = bw; c->bh = bh; c->used = use_clock;
     if (!find_media(path, sub, name, 0)) {
         c->missing = 1;
@@ -389,6 +389,42 @@ void img_draw_flash(Img *im, int x, int y, u16 col)
             int xx = x + i;
             if (xx < 0 || xx >= GW) continue;
             if (!im->a || im->a[j * im->w + i] > 100) FB[yy * GW + xx] = bl(FB[yy * GW + xx], col, 22);
+        }
+    }
+}
+
+/* 스프라이트 시트의 일부분 (sx,sy,sw,sh) 를 (x,y) 에 그리기. flip=좌우반전, flash=색 덮기(0이면 없음) */
+void img_draw_sub(Img *im, int sx, int sy, int sw, int sh, int x, int y, int alpha, int flip, u16 flash, int dim)
+{
+    int i, j;
+    u32 dm = dim == 0 ? 32 : dim == 1 ? 21 : dim == 2 ? 14 : 8;
+    if (!im) return;
+    if (sx < 0) { sw += sx; x -= sx; sx = 0; }
+    if (sy < 0) { sh += sy; y -= sy; sy = 0; }
+    if (sx + sw > im->w) sw = im->w - sx;
+    if (sy + sh > im->h) sh = im->h - sy;
+    if (alpha > 256) alpha = 256;
+    if (alpha <= 0 || sw <= 0 || sh <= 0) return;
+    for (j = 0; j < sh; j++) {
+        int yy = y + j;
+        const u16 *s;
+        const u8 *a;
+        u16 *d;
+        if (yy < 0 || yy >= GH) continue;
+        s = im->px + (sy + j) * im->w + sx;
+        a = im->a ? im->a + (sy + j) * im->w + sx : NULL;
+        d = FB + yy * GW;
+        for (i = 0; i < sw; i++) {
+            int xx = x + i, si = flip ? sw - 1 - i : i;
+            u32 av = a ? a[si] : 255;
+            u16 c;
+            if (!av || xx < 0 || xx >= GW) continue;
+            c = s[si];
+            if (dm < 32) c = bl(0, c, dm);
+            if (flash) c = bl(c, flash, 20);
+            av = av * (u32)alpha >> 8;
+            if (av >= 250) d[xx] = c;
+            else d[xx] = bl(d[xx], c, (av + 4) >> 3);
         }
     }
 }

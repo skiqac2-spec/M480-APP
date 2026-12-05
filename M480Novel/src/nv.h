@@ -102,6 +102,16 @@ Img *img_get(const wchar_t *sub, const wchar_t *name, int fit, int bw, int bh); 
 void img_cache_clear(void);
 void img_draw(Img *im, int x, int y, int dim, int alpha);   /* dim 0..3 (어둡게), alpha 0..256 */
 void img_draw_flash(Img *im, int x, int y, u16 col);
+void img_draw_sub(Img *im, int sx, int sy, int sw, int sh, int x, int y, int alpha, int flip, u16 flash, int dim);
+
+/* ---------- 전투 스프라이트 (sprite.c) ---------- */
+typedef struct { wchar_t name[16], file[24]; int n, cols, cw, ch, ax, ay, fps, mode; } SprAnim;
+typedef struct { wchar_t dir[48]; int nan, height; SprAnim an[16]; } SprSet;
+int  spr_load(SprSet *s, const wchar_t *name);          /* sprite\이름\sprite.txt, 없으면 0 */
+int  spr_find(SprSet *s, const wchar_t *anim);          /* 없으면 -1 */
+int  spr_ticks(SprSet *s, int ai);                      /* 애니 길이 (틱=50ms) */
+int  spr_frame_at(SprSet *s, int ai, int t, int *done); /* t 틱째의 프레임 */
+void spr_draw(SprSet *s, int ai, int frame, int fx, int fy, int alpha, int flip, u16 flash, int dim);
 void fill(int x, int y, int w, int h, u16 c);
 void blend(int x, int y, int w, int h, u16 c, int a);       /* a 0..256 */
 void box(int x, int y, int w, int h, u16 c);                /* 테두리 */
@@ -175,7 +185,7 @@ typedef struct {
     wchar_t battle_bg[NAMEMAX], map_bg[NAMEMAX], map_bgm[NAMEMAX];
     wchar_t se_ok[NAMEMAX], se_cur[NAMEMAX], se_cancel[NAMEMAX], se_hit[NAMEMAX], se_dmg[NAMEMAX], se_heal[NAMEMAX], se_magic[NAMEMAX];
     wchar_t party[96], money[16];
-    int chara_h, gold0, title_text;
+    int chara_h, gold0, title_text, battle_side;
 } GameDef;
 
 extern GameDef G;

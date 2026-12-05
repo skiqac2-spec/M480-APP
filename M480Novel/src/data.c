@@ -71,6 +71,7 @@ static void cb_game(const wchar_t *sec, const wchar_t *k, wchar_t *v, int line, 
     else if (K(k, L"승리음악", NULL)) w_cpy(G.bgm_win, v, NAMEMAX);
     else if (K(k, L"패배음악", NULL)) w_cpy(G.bgm_lose, v, NAMEMAX);
     else if (K(k, L"전투배경", NULL)) w_cpy(G.battle_bg, v, NAMEMAX);
+    else if (K(k, L"전투방식", L"전투화면")) G.battle_side = w_eq(v, L"옆") || w_eq(v, L"사이드") || w_ieq(v, L"side");
     else if (K(k, L"지도배경", NULL)) w_cpy(G.map_bg, v, NAMEMAX);
     else if (K(k, L"지도음악", NULL)) w_cpy(G.map_bgm, v, NAMEMAX);
     else if (K(k, L"파티", NULL)) w_cpy(G.party, v, 96);

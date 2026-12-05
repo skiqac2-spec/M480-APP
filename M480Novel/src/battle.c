@@ -46,7 +46,7 @@ static int skill_list(Member *m, int *out)
 /* ---------- 전투 상태 ---------- */
 #define MAXE 5
 typedef struct {
-    int def, hp, mhp, alive, blink, fade, atkb, defb;
+    int def, hp, mhp, alive, blink, fade, atkb, defb, gone;
     wchar_t name[NAMEMAX + 4];
     Img *im;
     int x, y, w, h;
@@ -58,6 +58,33 @@ static BParty bp[4];
 static int boss, noesc, flee_try;
 static wchar_t bgname[NAMEMAX], prev_bgm[NAMEMAX];
 
+/* ---------- 옆에서 보는 전투 (game.txt: 전투방식 = 옆) ---------- */
+typedef struct { SprSet ss; int has, ai, t, dx, busy, fx, fy, tf, st, mx, flip, ko; const wchar_t *mv; Img *im; } Actor;
+enum { ST_IDLE, ST_GO, ST_ACT, ST_BACK };
+#define RUNSPD 16
+static Actor pa[4], ea[MAXE];
+static void battle_render_fp(void);
+typedef struct { int x, y, val, t; u16 col; } Pop;
+static Pop pops[8];
+static int side;
+static void a_play(Actor *a, const wchar_t *nm)
+{
+    int i;
+    if (!a->has) return;
+    i = spr_find(&a->ss, nm);
+    if (i < 0) i = spr_find(&a->ss, L"대기");
+    if (i < 0) i = 0;
+    a->ai = i; a->t = 0;
+}
+static int a_is(Actor *a, const wchar_t *nm) { return a->has && a->ai >= 0 && a->ai < a->ss.nan && w_eq(a->ss.an[a->ai].name, nm); }
+static int a_len(Actor *a, const wchar_t *nm) { int i = spr_find(&a->ss, nm); return i < 0 ? 0 : spr_ticks(&a->ss, i); }
+static void pop_add(int x, int y, int val, u16 col)
+{
+    int i, k = 0;
+    for (i = 0; i < 8; i++) if (!pops[i].t) { k = i; break; } else if (pops[i].t > pops[k].t) k = i;
+    pops[k].x = x; pops[k].y = y; pops[k].val = val; pops[k].t = 1; pops[k].col = col;
+}
+
 enum { P_MSG = 1, P_CMD, P_SKILL, P_ITEM, P_TE, P_TA, P_EXEC, P_END };
 static int phase, actor, csel, lsel, ltop, tsel, ret_phase;
 static int lst[MAXSKILL], nlst;
@@ -68,8 +95,9 @@ static Act acts[12], plan[4];
 static int nacts, cur_act;
 
 /* 메시지 + 효과 */
-enum { EV_NONE, EV_BLINK, EV_SHAKE, EV_DIE, EV_FLASH_P, EV_FLASH_ALL, EV_SE };
-typedef struct { wchar_t t[96]; int ev, arg; const wchar_t *se; u16 col; } Msg;
+enum { EV_NONE, EV_BLINK, EV_SHAKE, EV_DIE, EV_FLASH_P, EV_FLASH_ALL, EV_SE, EV_PACT, EV_EACT, EV_PKO, EV_WIN };
+typedef struct { wchar_t t[96]; int ev, arg, val; const wchar_t *se; u16 col; } Msg;
+static int pending_val;
 static Msg mq[24];
 static int nmq, mshow, mtimer;
 static wchar_t mwin[4][96];
@@ -84,6 +112,7 @@ static void say_(const wchar_t *t, int ev, int arg, const wchar_t *se)
     w_cpy(mq[nmq].t, t, 96);
     josa_fix(mq[nmq].t);
     mq[nmq].ev = ev; mq[nmq].arg = arg; mq[nmq].se = se; mq[nmq].col = 0;
+    mq[nmq].val = pending_val; pending_val = 0;
     nmq++;
 }
 static void sayf(int ev, int arg, const wchar_t *se, const wchar_t *fmt, ...);
@@ -152,6 +181,59 @@ static void layout(void)
     }
 }
 
+/* 옆 전투 배치: 적은 왼쪽, 아군은 오른쪽 (발 위치 기준) */
+static const short EPOS[5][5][2] = {
+    { { 88, 196 } },
+    { { 62, 170 }, { 110, 208 } },
+    { { 50, 156 }, { 112, 184 }, { 56, 212 } },
+    { { 46, 150 }, { 112, 166 }, { 50, 206 }, { 118, 214 } },
+    { { 40, 146 }, { 104, 156 }, { 150, 186 }, { 44, 204 }, { 106, 214 } } };
+static const short PPOS[4][4][2] = {
+    { { 266, 196 } },
+    { { 256, 170 }, { 280, 208 } },
+    { { 252, 156 }, { 278, 184 }, { 254, 212 } },
+    { { 250, 134 }, { 280, 160 }, { 252, 186 }, { 282, 212 } } };
+static void side_load_party(int i)
+{
+    Member *m = pm(i);
+    Actor *a = &pa[i];
+    a->tf = bp[i].tf;
+    a->has = spr_load(&a->ss, member_img(m, bp[i].tf));
+    if (!a->has && bp[i].tf) a->has = spr_load(&a->ss, member_img(m, 0));
+    a->im = NULL;
+    if (!a->has) {
+        wchar_t sub[NAMEMAX + 8];
+        w_cpy(sub, L"chara\\", NAMEMAX + 8);
+        w_cat(sub, member_img(m, bp[i].tf), NAMEMAX + 8);
+        a->im = img_get(sub, L"얼굴", FIT_FACE, 40, 40);
+    }
+    a_play(a, m->hp > 0 ? L"대기" : L"쓰러짐");
+    a->ko = m->hp <= 0;
+    if (m->hp <= 0) a->t = 999;
+}
+static void layout_side(void)
+{
+    int i, n = nen > 5 ? 5 : nen, np = S.nparty > 4 ? 4 : S.nparty;
+    memset(pa, 0, sizeof(pa)); memset(ea, 0, sizeof(ea)); memset(pops, 0, sizeof(pops));
+    for (i = 0; i < np; i++) {
+        pa[i].fx = PPOS[np - 1][i][0]; pa[i].fy = PPOS[np - 1][i][1];
+        side_load_party(i);
+        pa[i].t = rnd(8);
+    }
+    for (i = 0; i < nen; i++) {
+        Actor *a = &ea[i];
+        int h;
+        a->fx = EPOS[n - 1][i % 5][0]; a->fy = EPOS[n - 1][i % 5][1];
+        a->has = spr_load(&a->ss, ed(i)->img);
+        if (a->has) { a_play(a, L"대기"); a->t = rnd(10); h = a->ss.height ? a->ss.height : 60; en[i].w = 56; }
+        else {
+            a->im = img_get(L"enemy", ed(i)->img, FIT_BOX, nen == 1 ? 140 : 96, nen == 1 ? 150 : 110);
+            h = a->im ? a->im->h : 56; en[i].w = a->im ? a->im->w : 56;
+        }
+        en[i].h = h; en[i].x = a->fx - en[i].w / 2; en[i].y = a->fy - h;
+    }
+}
+
 void battle_start(const wchar_t *list, int isboss, const wchar_t *bg, int noescape, const wchar_t *bgm)
 {
     wchar_t l[200], *p[MAXE];
@@ -186,7 +268,8 @@ void battle_start(const wchar_t *list, int isboss, const wchar_t *bg, int noesca
     w_cpy(bgname, bg && *bg ? bg : G.battle_bg, NAMEMAX);
     w_cpy(prev_bgm, cur_bgm, NAMEMAX);
     play_bgm_name(bgm && *bgm ? bgm : isboss && G.bgm_boss[0] ? G.bgm_boss : G.bgm_battle);
-    layout();
+    side = G.battle_side;
+    if (side) layout_side(); else layout();
     nmq = mshow = 0; nmwin = 0;
     shake = flashall = 0; endstate = 0;
     if (nen == 1) sayf(0, 0, NULL, L"%s이(가) 나타났다!", en[0].name);
@@ -205,8 +288,9 @@ static void hit_enemy(int j, int dmg, const wchar_t *se)
     if (!en[j].alive) return;
     if (dmg < 0) dmg = 0;
     en[j].hp -= dmg;
+    pending_val = dmg > 0 ? dmg : -1;
     if (dmg > 0) sayf(EV_BLINK, j, se, L"%s에게 %d의 피해!", en[j].name, dmg);
-    else sayf(0, 0, NULL, L"%s에게 피해를 주지 못했다!", en[j].name);
+    else sayf(EV_BLINK, j, NULL, L"%s에게 피해를 주지 못했다!", en[j].name);
     if (en[j].hp <= 0) { en[j].hp = 0; en[j].alive = 0; sayf(EV_DIE, j, NULL, L"%s을(를) 쓰러뜨렸다!", en[j].name); }
 }
 static void hit_party(int i, int dmg, const wchar_t *se)
@@ -216,16 +300,17 @@ static void hit_party(int i, int dmg, const wchar_t *se)
     if (bp[i].defend) dmg /= 2;
     if (dmg < 0) dmg = 0;
     m->hp -= dmg;
+    pending_val = dmg > 0 ? dmg : -1;
     if (dmg > 0) sayf(EV_SHAKE, i, se, L"%s은(는) %d의 피해를 입었다!", p_name(i), dmg);
-    else sayf(0, 0, NULL, L"%s은(는) 피해를 입지 않았다!", p_name(i));
-    if (m->hp <= 0) { m->hp = 0; bp[i].tf = 0; sayf(0, 0, NULL, L"%s은(는) 쓰러졌다…", p_name(i)); }
+    else sayf(EV_SHAKE, i, NULL, L"%s은(는) 피해를 입지 않았다!", p_name(i));
+    if (m->hp <= 0) { m->hp = 0; bp[i].tf = 0; sayf(EV_PKO, i, NULL, L"%s은(는) 쓰러졌다…", p_name(i)); }
 }
 static void heal_party(int i, int amt, int sp)
 {
     Member *m = pm(i);
     if (m->hp <= 0) return;
-    if (sp) { int o = m->sp; m->sp += amt; if (m->sp > m->msp) m->sp = m->msp; sayf(EV_FLASH_P, i, NULL, L"%s의 SP가 %d 회복되었다!", p_name(i), m->sp - o); }
-    else { int o = m->hp; m->hp += amt; if (m->hp > m->mhp) m->hp = m->mhp; sayf(EV_FLASH_P, i, NULL, L"%s의 HP가 %d 회복되었다!", p_name(i), m->hp - o); }
+    if (sp) { int o = m->sp; m->sp += amt; if (m->sp > m->msp) m->sp = m->msp; pending_val = 200000 + m->sp - o; sayf(EV_FLASH_P, i, NULL, L"%s의 SP가 %d 회복되었다!", p_name(i), m->sp - o); }
+    else { int o = m->hp; m->hp += amt; if (m->hp > m->mhp) m->hp = m->mhp; pending_val = 100000 + m->hp - o; sayf(EV_FLASH_P, i, NULL, L"%s의 HP가 %d 회복되었다!", p_name(i), m->hp - o); }
 }
 
 static void use_effect(int who, Skill *s, int tgt, int isitem)
@@ -329,7 +414,8 @@ static void do_act(Act *a)
             int t = a->tgt;
             if (t < 0 || !en[t].alive) t = rand_alive_enemy();
             if (t < 0) return;
-            sayf(0, 0, NULL, L"%s의 공격!", p_name(i));
+            pending_val = 10 + t;
+            sayf(EV_PACT, i, NULL, L"%s의 공격!", p_name(i));
             if (rnd(24) == 0) {
                 int d = var(p_atk(i));
                 sayf(EV_FLASH_ALL, 0, NULL, L"회심의 일격!");
@@ -347,7 +433,8 @@ static void do_act(Act *a)
             Skill *s = &skills[a->sk];
             if (m->sp < s->sp) { sayf(0, 0, NULL, L"%s은(는) %s을(를) 쓰려 했지만 SP가 모자라다!", p_name(i), s->name); break; }
             m->sp -= s->sp;
-            sayf(0, 0, NULL, L"%s은(는) %s을(를) 사용했다!", p_name(i), s->name);
+            pending_val = s->type == SK_ATTACK ? (s->target == TG_ENEMIES ? 1009 : 1010 + (a->tgt < 0 ? 0 : a->tgt)) : 1000;
+            sayf(EV_PACT, i, NULL, L"%s은(는) %s을(를) 사용했다!", p_name(i), s->name);
             use_effect(i, s, a->tgt, 0);
             break;
         }
@@ -355,7 +442,8 @@ static void do_act(Act *a)
             Skill *s = &items[a->sk];
             if (inv_count(a->sk) <= 0) { sayf(0, 0, NULL, L"%s이(가) 이제 없다!", s->name); break; }
             inv_add(a->sk, -1);
-            sayf(0, 0, NULL, L"%s은(는) %s을(를) 사용했다!", p_name(i), s->name);
+            pending_val = 2000;
+            sayf(EV_PACT, i, NULL, L"%s은(는) %s을(를) 사용했다!", p_name(i), s->name);
             use_effect(i, s, a->tgt, 1);
             break;
         }
@@ -370,13 +458,15 @@ static void do_act(Act *a)
         e = ed(j);
         if (e->nskill && rnd(100) < e->ai_rate) {
             Skill *s = &skills[e->skills[rnd(e->nskill)]];
-            sayf(0, 0, NULL, L"%s은(는) %s을(를) 사용했다!", en[j].name, s->name);
             t = rand_alive_party();
+            pending_val = 10 + (t < 0 ? 0 : t);
+            sayf(EV_EACT, j, NULL, L"%s은(는) %s을(를) 사용했다!", en[j].name, s->name);
             use_effect(a->who, s, t, 0);
         } else {
             t = rand_alive_party();
             if (t < 0) return;
-            sayf(0, 0, NULL, L"%s의 공격!", en[j].name);
+            pending_val = 10 + t;
+            sayf(EV_EACT, j, NULL, L"%s의 공격!", en[j].name);
             if (rnd(32) == 0) {
                 sayf(EV_SHAKE, 0, NULL, L"통한의 일격!");
                 hit_party(t, var(e_atk(j)), se_path(G.se_dmg));
@@ -420,7 +510,7 @@ static void win_battle(void)
     for (i = 0; i < nen; i++) { exp += ed(i)->exp; gold += ed(i)->gold; }
     play_bgm_name(G.bgm_win[0] ? G.bgm_win : NULL);
     nmwin = 0;
-    sayf(0, 0, NULL, L"적을 모두 물리쳤다!");
+    sayf(EV_WIN, 0, NULL, L"적을 모두 물리쳤다!");
     if (exp) sayf(0, 0, NULL, L"경험치 %d을(를) 얻었다.", exp);
     if (gold) { S.gold += gold; sayf(0, 0, NULL, L"%d%s을(를) 손에 넣었다.", gold, G.money); }
     for (i = 0; i < nen; i++) {
@@ -493,6 +583,83 @@ static void show_next_msg(void)
     if (nmwin >= 4) { memmove(mwin, mwin + 1, sizeof(mwin[0]) * 3); nmwin = 3; }
     w_cpy(mwin[nmwin++], m->t, 96);
     if (m->se) snd_se(m->se);
+    if (side) {
+        int i;
+        Actor *a;
+        switch (m->ev) {
+        case EV_PACT: {
+            int kind = m->val / 1000, tg = m->val % 1000 - 10, go = 0;
+            a = &pa[m->arg];
+            for (i = 0; i < 4; i++) pa[i].busy = 0;
+            a->busy = 1; a->t = 0;
+            if (!a->has) break;
+            a->mv = kind == 1 ? L"기술" : kind == 2 ? L"도구" : L"공격";
+            if (spr_find(&a->ss, a->mv) < 0) a->mv = kind == 2 ? L"대기" : L"공격";
+            if (kind != 2 && (m->val % 1000) >= 9) {
+                int tx = tg >= 0 && tg < nen ? ea[tg].fx + 50 : 160;
+                a->mx = tx - a->fx;
+                if (a->mx > -30) a->mx = 0;
+            } else a->mx = 0;
+            if (a->mx) { a->st = ST_GO; a_play(a, L"달리기"); go = -a->mx / RUNSPD + 1; }
+            else { a->st = ST_ACT; a_play(a, a->mv); }
+            mtimer = go + a_len(a, a->mv) * 55 / 100;
+            if (mtimer < 8) mtimer = 8;
+            return;
+        }
+        case EV_EACT: {
+            int tg = m->val - 10;
+            a = &ea[m->arg];
+            a->busy = 1; a->t = 0;
+            a->mx = (tg >= 0 && tg < 4 ? pa[tg].fx : 260) - 46 - a->fx;
+            if (a->mx < 20) a->mx = 0;
+            a->mv = L"공격";
+            if (a->mx) { a->st = ST_GO; if (a->has) a_play(a, L"대기"); }
+            else { a->st = ST_ACT; if (a->has) a_play(a, a->mv); }
+            mtimer = (a->mx / RUNSPD + 1) + (a->has ? a_len(a, L"공격") * 55 / 100 : 6);
+            if (mtimer < 8) mtimer = 8;
+            return;
+        }
+        case EV_BLINK:
+            a = &ea[m->arg];
+            en[m->arg].blink = 6;
+            if (!m->val) { mtimer = 10; return; }
+            if (!en[m->arg].gone && a->st == ST_IDLE) a_play(a, L"피격");
+            pop_add(a->fx + a->dx, a->fy - (en[m->arg].h > 20 ? en[m->arg].h * 3 / 4 : 30), m->val, C_WHITE);
+            mtimer = 14 - cfg_speed;
+            return;
+        case EV_SHAKE:
+            a = &pa[m->arg];
+            shake = 4;
+            if (!m->val) { mtimer = 10; return; }    /* '통한의 일격!' 같은 알림 */
+            bp[m->arg].flash = 6;
+            if (a->st == ST_IDLE) a_play(a, L"피격");
+            pop_add(a->fx + a->dx, a->fy - (a->has && a->ss.height ? a->ss.height * 3 / 4 : 40), m->val, C_ORANGE);
+            mtimer = 14 - cfg_speed;
+            return;
+        case EV_DIE:
+            a = &ea[m->arg];
+            en[m->arg].gone = 1; a->st = ST_IDLE; a->dx = 0; a->flip = 0;
+            if (a->has && spr_find(&a->ss, L"쓰러짐") >= 0) { a_play(a, L"쓰러짐"); en[m->arg].fade = a_len(a, L"쓰러짐") + 8; }
+            else en[m->arg].fade = 8;
+            mtimer = 16 - cfg_speed;
+            return;
+        case EV_PKO:
+            pa[m->arg].ko = 1;
+            a_play(&pa[m->arg], L"쓰러짐");
+            break;
+        case EV_FLASH_P:
+            bp[m->arg].flash = 6;
+            if (m->val >= 100000) {
+                a = &pa[m->arg];
+                pop_add(a->fx, a->fy - (a->has && a->ss.height ? a->ss.height : 60), m->val, m->val >= 200000 ? C_BLUE : C_GREEN);
+            }
+            if (bp[m->arg].tf != pa[m->arg].tf) side_load_party(m->arg);
+            return;
+        case EV_WIN:
+            for (i = 0; i < S.nparty && i < 4; i++) if (pm(i)->hp > 0) { pa[i].busy = 0; a_play(&pa[i], L"승리"); }
+            break;
+        }
+    }
     switch (m->ev) {
     case EV_BLINK: en[m->arg].blink = 6; break;
     case EV_DIE: en[m->arg].fade = 8; break;
@@ -624,6 +791,17 @@ void battle_tap(int x, int y)
 {
     int i;
     if (phase == P_MSG) { mtimer = 0; return; }
+    if (side && phase == P_TA) {
+        if (y >= bot_y() && x >= CMDX + CMDW) {
+            i = (y - bot_y() - 3) / 22;
+            if (i >= 0 && i < S.nparty) { tsel = i; battle_key(K_OK); }
+            return;
+        }
+        for (i = 0; i < S.nparty && i < 4; i++) {
+            int h = pa[i].has && pa[i].ss.height ? pa[i].ss.height : 44;
+            if (x >= pa[i].fx - 26 && x < pa[i].fx + 26 && y >= pa[i].fy - h && y < pa[i].fy + 4) { tsel = i; battle_key(K_OK); return; }
+        }
+    }
     if (y < 56 && (phase == P_TA)) {
         i = (x - 4) / stat_w();
         if (i >= 0 && i < S.nparty) { tsel = i; battle_key(K_OK); }
@@ -657,9 +835,68 @@ void battle_tap(int x, int y)
     if (phase == P_TE && y >= bot_y()) battle_key(K_BACK);
 }
 
+static void move_actor(Actor *a, int dir)
+{
+    /* dir: -1 아군(왼쪽으로 달림), +1 적 */
+    int done;
+    a->t++;
+    switch (a->st) {
+    case ST_GO:
+        if (a->dx != a->mx) {
+            int d = a->mx - a->dx;
+            a->dx += d > RUNSPD ? RUNSPD : d < -RUNSPD ? -RUNSPD : d;
+        }
+        if (a->dx == a->mx) { a->st = ST_ACT; if (a->has) a_play(a, a->mv); a->t = 0; }
+        break;
+    case ST_ACT:
+        if (a->has) spr_frame_at(&a->ss, a->ai, a->t, &done);
+        else done = a->t > 8;
+        if (done) {
+            if (a->dx) { a->st = ST_BACK; if (a->has && dir < 0) a_play(a, L"달리기"); else if (a->has) a_play(a, L"대기"); a->flip = 1; }
+            else { a->st = ST_IDLE; a->busy = 0; if (a->has) a_play(a, L"대기"); }
+        }
+        break;
+    case ST_BACK:
+        if (a->dx) {
+            int d = -a->dx;
+            a->dx += d > RUNSPD ? RUNSPD : d < -RUNSPD ? -RUNSPD : d;
+        }
+        if (!a->dx) { a->st = ST_IDLE; a->busy = 0; a->flip = 0; if (a->has) a_play(a, L"대기"); }
+        break;
+    default:
+        if (a->has) {
+            spr_frame_at(&a->ss, a->ai, a->t, &done);
+            if (done && !a_is(a, L"승리") && !a_is(a, L"쓰러짐")) a_play(a, L"대기");
+        }
+    }
+}
+static void side_tick(void)
+{
+    int i;
+    for (i = 0; i < S.nparty && i < 4; i++) {
+        Actor *a = &pa[i];
+        if (pm(i)->hp <= 0 && a->ko) {
+            a->t++; a->st = ST_IDLE; a->dx = 0; a->flip = 0; a->busy = 0;
+            if (a->has && !a_is(a, L"쓰러짐")) a_play(a, L"쓰러짐");
+            continue;
+        }
+        if (pm(i)->hp > 0) a->ko = 0;
+        if (!a->ko && a_is(a, L"쓰러짐")) a_play(a, L"대기");
+        if (endstate == 1 && a->st == ST_IDLE && a->has && !a_is(a, L"승리")) a_play(a, L"승리");
+        move_actor(a, -1);
+    }
+    for (i = 0; i < nen; i++) {
+        Actor *a = &ea[i];
+        if (en[i].gone) { a->t++; continue; }
+        move_actor(a, 1);
+    }
+    for (i = 0; i < 8; i++) if (pops[i].t && ++pops[i].t > 22) pops[i].t = 0;
+}
+
 int battle_tick(void)
 {
     int i, r = 0;
+    if (side) { side_tick(); r = 1; }
     for (i = 0; i < nen; i++) {
         if (en[i].blink) { en[i].blink--; r = 1; }
         if (en[i].fade) { en[i].fade--; r = 1; }
@@ -669,6 +906,12 @@ int battle_tick(void)
     if (flashall) { flashall--; r = 1; }
     if (phase == P_MSG) {
         if (mshow == 0 && nmq) { show_next_msg(); return 1; }
+        if (side && mtimer <= 1 && mshow < nmq && (mq[mshow].ev == EV_PACT || mq[mshow].ev == EV_EACT)) {
+            int q, mv = 0;
+            for (q = 0; q < 4; q++) if (pa[q].st != ST_IDLE) mv = 1;
+            for (q = 0; q < nen; q++) if (!en[q].gone && ea[q].st != ST_IDLE) mv = 1;
+            if (mv) { mtimer = 1; return 1; }
+        }
         if (--mtimer <= 0) show_next_msg();
         r = 1;
     }
@@ -732,7 +975,129 @@ static void draw_list(void)
         if (s->desc[0]) text(GW / 2, y - 16, s->desc, C_WHITE, T_CENTER | T_SHADOW);
     }
 }
+static void draw_num(int x, int y, const wchar_t *t, u16 c)
+{
+    int k;
+    static const signed char o[8][2] = { {-1,0},{1,0},{0,-1},{0,1},{-1,-1},{1,1},{-1,1},{1,-1} };
+    for (k = 0; k < 8; k++) text(x + o[k][0], y + o[k][1], t, C_BLACK, T_BIG | T_CENTER);
+    text(x, y, t, c, T_BIG | T_CENTER);
+}
+static void side_status(int x, int y, int w, int h)
+{
+    int i;
+    win(x, y, w, h);
+    for (i = 0; i < S.nparty && i < 4; i++) {
+        Member *m = pm(i);
+        int ry = y + 5 + i * 22;
+        u16 nc = m->hp <= 0 ? C_RED : m->hp * 4 < m->mhp ? C_ORANGE : C_WHITE;
+        wchar_t t[32];
+        int sel = ((phase == P_CMD || phase == P_SKILL || phase == P_ITEM || phase == P_TE) && actor == i) || (phase == P_TA && tsel == i);
+        if (sel) win_sel(x + 3, ry - 2, w - 6, 21);
+        if (bp[i].flash & 1) blend(x + 3, ry - 2, w - 6, 21, C_WHITE, 90);
+        {
+            const wchar_t *nm = member_name(m, pa[i].tf);
+            textn(x + 8, ry, nm, 6, nc, T_SHADOW);
+            if (pa[i].tf) text(x + 8 + textw(nm, 0) + 2, ry, L"★", C_YEL, T_SHADOW);
+        }
+        w_fmt(t, 32, L"%d/%d", m->hp, m->mhp);
+        text(x + w - 8, ry, t, nc, T_RIGHT | T_SHADOW);
+        bar(x + 8, ry + 14, (w - 16) * 2 / 3, 3, m->hp, m->mhp, m->hp * 4 < m->mhp ? C_ORANGE : C_GREEN);
+        bar(x + 10 + (w - 16) * 2 / 3, ry + 14, (w - 16) / 3 - 2, 3, m->sp, m->msp ? m->msp : 1, C_BLUE);
+    }
+}
+static void battle_render_side(void)
+{
+    int i, k, y = bot_y(), sx = shake ? ((shake & 1) ? 3 : -3) : 0;
+    int ord[4 + MAXE], no = 0;
+    Img *b = bgname[0] ? img_get(L"bg", bgname, FIT_COVER, GW, GH) : NULL;
+    if (b) img_draw(b, sx, 0, 0, 256);
+    else for (i = 0; i < GH; i++) fill(0, i, GW, 1, RGB565(10 + i / 8, 30 + i / 10, 20 + i / 12));
+    /* 그리는 순서: 발 위치가 위쪽인 것부터 */
+    for (i = 0; i < nen; i++) ord[no++] = 10 + i;
+    for (i = 0; i < S.nparty && i < 4; i++) ord[no++] = i;
+    for (i = 0; i < no; i++) for (k = i + 1; k < no; k++) {
+        int yi = ord[i] >= 10 ? ea[ord[i] - 10].fy : pa[ord[i]].fy, yk = ord[k] >= 10 ? ea[ord[k] - 10].fy : pa[ord[k]].fy;
+        if (yk < yi) { int t = ord[i]; ord[i] = ord[k]; ord[k] = t; }
+    }
+    for (k = 0; k < no; k++) {
+        if (ord[k] >= 10) {
+            int j = ord[k] - 10, al = 256;
+            Actor *a = &ea[j];
+            BEnemy *e = &en[j];
+            u16 fl = (e->blink & 1) ? C_WHITE : 0;
+            if (e->gone) { if (!e->fade) continue; if (e->fade < 8) al = e->fade * 32; fl = e->fade < 8 ? C_RED : 0; }
+            if (a->has) spr_draw(&a->ss, a->ai, spr_frame_at(&a->ss, a->ai, a->t, NULL), a->fx + a->dx + sx, a->fy, al, a->flip, fl, 0);
+            else if (a->im) {
+                img_draw_sub(a->im, 0, 0, a->im->w, a->im->h, a->fx + a->dx + sx - a->im->w / 2, a->fy - a->im->h, al, 0, fl, 0);
+            } else { fill(a->fx - 20 + a->dx, a->fy - 40, 40, 40, C_DGRAY); }
+            if (phase == P_TE && tsel == j && e->alive && ((tickn >> 2) & 1)) {
+                int cx = a->fx + a->dx, ty = a->fy - e->h - 12, q;
+                for (q = 0; q < 7; q++) fill(cx - 7 + q, ty + q, 15 - q * 2, 1, C_YEL);
+            }
+        } else {
+            int p = ord[k];
+            Actor *a = &pa[p];
+            u16 fl = (bp[p].flash & 1) ? C_WHITE : 0;
+            if (a->has) spr_draw(&a->ss, a->ai, spr_frame_at(&a->ss, a->ai, a->t, NULL), a->fx + a->dx, a->fy, 256, a->flip, fl, 0);
+            else if (a->im) img_draw_sub(a->im, 0, 0, a->im->w, a->im->h, a->fx + a->dx - 20, a->fy - 40, 256, 0, fl, pm(p)->hp <= 0 ? 2 : 0);
+            if ((phase == P_TA && tsel == p && ((tickn >> 2) & 1)) || ((phase == P_CMD || phase == P_SKILL || phase == P_ITEM || phase == P_TE) && actor == p)) {
+                int h = a->has && a->ss.height ? a->ss.height : 44, cx = a->fx + a->dx, ty = a->fy - h - 10, q;
+                for (q = 0; q < 6; q++) fill(cx - 6 + q, ty + q, 13 - q * 2, 1, phase == P_TA ? C_YEL : C_WHITE);
+            }
+        }
+    }
+    /* 숫자 */
+    for (i = 0; i < 8; i++) if (pops[i].t) {
+        wchar_t t[16];
+        int v = pops[i].val, py = pops[i].y - (pops[i].t < 8 ? pops[i].t * 2 : 16) + (pops[i].t < 4 ? 0 : 0);
+        if (v == -1) w_cpy(t, L"MISS", 16);
+        else if (v >= 200000) w_fmt(t, 16, L"%d", v - 200000);
+        else if (v >= 100000) w_fmt(t, 16, L"%d", v - 100000);
+        else w_fmt(t, 16, L"%d", v);
+        draw_num(pops[i].x, py, t, pops[i].col);
+    }
+    if (flashall) blend(0, 0, GW, GH, flash_col ? flash_col : C_WHITE, flashall * 40);
+    /* 위 메시지 */
+    if ((phase == P_MSG || phase == P_EXEC || phase == P_END) && nmwin) {
+        int nl = endstate ? nmwin : 1, st = nmwin - nl;
+        win(4, 3, GW - 8, 8 + nl * 18);
+        for (i = 0; i < nl; i++) text(GW / 2, 7 + i * 18, mwin[st + i], C_WHITE, T_MID | T_SHADOW | T_CENTER);
+    }
+    if (phase == P_SKILL || phase == P_ITEM) { draw_list(); return; }
+    /* 아래: 왼쪽 명령/적 이름, 오른쪽 아군 상태 */
+    if (phase == P_CMD || phase == P_TE || phase == P_TA) {
+        int ry = y + 20;
+        win(CMDX, y, CMDW, GH - y - 4);
+        text(CMDX + CMDW / 2, y + 4, p_name(actor), ui_name, T_CENTER | T_SHADOW);
+        for (i = 0; i < 5; i++) {
+            int dis = (i == 4 && noesc);
+            if (i == csel && phase == P_CMD) cursor(CMDX + 8, ry + i * 15 + 1, C_WHITE);
+            text(CMDX + 22, ry + i * 15, cmds[i], dis ? C_GRAY : (phase == P_CMD ? C_WHITE : C_GRAY), T_SHADOW);
+        }
+        if (phase == P_TE) text(CMDX + CMDW + 6, y - 18, en[tsel].name, C_YEL, T_SHADOW | T_MID);
+        if (phase == P_TA) text(GW - 8, y - 18, L"누구에게?", C_YEL, T_SHADOW | T_RIGHT | T_MID);
+    } else {
+        int row = 0, j, q, seen[MAXE] = { 0 };
+        win(CMDX, y, CMDW, GH - y - 4);
+        for (j = 0; j < nen && row < 5; j++) {
+            int cnt = 0;
+            wchar_t t[48];
+            if (seen[j] || !en[j].alive) continue;
+            for (q = j; q < nen; q++) if (en[q].def == en[j].def && en[q].alive) { cnt++; seen[q] = 1; }
+            textn(CMDX + 8, y + 7 + row * 17, ed(j)->name, 6, C_WHITE, T_SHADOW);
+            w_fmt(t, 48, L"%d", cnt);
+            text(CMDX + CMDW - 8, y + 7 + row * 17, t, C_GRAY, T_RIGHT | T_SHADOW);
+            row++;
+        }
+    }
+    side_status(CMDX + CMDW + 2, y, GW - CMDW - 10, GH - y - 4);
+}
 void battle_render(void)
+{
+    if (side) { battle_render_side(); return; }
+    battle_render_fp();
+}
+static void battle_render_fp(void)
 {
     int i, y = bot_y();
     Img *b = bgname[0] ? img_get(L"bg", bgname, FIT_COVER, GW, GH) : NULL;
