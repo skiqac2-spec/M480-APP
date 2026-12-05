@@ -799,10 +799,72 @@ static int stat_w(void) { int n = S.nparty < 1 ? 1 : S.nparty; return (GW - 8) /
 #define CMDX 4
 #define CMDW 96
 static int bot_y(void) { return GH - 102; }
+#ifndef PLATE_W
+#define PLATE_W 99
+#define PLATE_H 48
+#endif
+/* 원작풍 화면(스킨)일 때의 터치: 명령줄·얼굴판·적·목록을 바로 누름 */
+static int sk_tap(int x, int y)
+{
+    int i, py = GH - PLATE_H - 1, n = S.nparty < 4 ? S.nparty : 4;
+    int step = n <= 3 ? 106 : (GW - 4 - PLATE_W) / 3;
+    if (phase == P_CMD || phase == P_TE || phase == P_TA) {
+        int cy = py - 26;
+        if (y >= cy - 3 && y < cy + 22) {                         /* 명령줄 */
+            i = (x - 3) / 63;
+            if (i < 0) i = 0; if (i > 4) i = 4;
+            if (phase != P_CMD) battle_key(K_BACK);
+            if (phase == P_CMD) { csel = i; cmd_ok(); }
+            return 1;
+        }
+    }
+    if (y >= py - 4) {                                          /* 얼굴판 */
+        i = (x - 2) / step; if (i >= n) i = n - 1; if (i < 0) i = 0;
+        if (phase == P_TA) { tsel = i; battle_key(K_OK); }
+        else if (phase == P_CMD && i < actor) prev_actor();
+        return 1;
+    }
+    if (phase == P_SKILL || phase == P_ITEM) {
+        int ly = GH - 50 - 106, ry = ly + 22;
+        if (y < ly) { battle_key(K_BACK); return 1; }
+        if (y >= ry && y < ry + 4 * 18) {
+            int r = ltop + (y - ry) / 18;
+            if (r < nlst) { if (r == lsel) list_ok(); else { lsel = r; se_cur(); } }
+        } else if (y >= ry + 4 * 18) { if (ltop + 4 < nlst) { ltop++; if (lsel < ltop) lsel = ltop; } }
+        else if (ltop > 0) { ltop--; if (lsel >= ltop + 4) lsel = ltop + 3; }
+        return 1;
+    }
+    /* 싸움터: 적이나 아군 몸을 누름 */
+    if (phase == P_CMD || phase == P_TE) {
+        int best = -1, bd = 60 * 60;
+        for (i = 0; i < nen; i++) {
+            Actor *a = &ea[i]; int cx2, cy2, d;
+            if (!en[i].alive) continue;
+            cx2 = a->fx + a->dx; cy2 = a->fy - en[i].h / 2;
+            d = (x - cx2) * (x - cx2) + (y - cy2) * (y - cy2);
+            if (d < bd) { bd = d; best = i; }
+        }
+        if (best >= 0) {
+            if (phase == P_CMD) { plan[actor].kind = A_ATK; }
+            if (phase == P_TE && tsel != best) { tsel = best; se_cur(); return 1; }
+            tsel = best; plan[actor].tgt = best; se_ok(); next_actor();
+            return 1;
+        }
+    }
+    if (phase == P_TA) {
+        for (i = 0; i < n; i++) {
+            int h = pa[i].has && pa[i].ss.height ? pa[i].ss.height : 44;
+            if (x >= pa[i].fx - 30 && x < pa[i].fx + 30 && y >= pa[i].fy - h && y < pa[i].fy + 6) { tsel = i; battle_key(K_OK); return 1; }
+        }
+    }
+    return 0;
+}
 void battle_tap(int x, int y)
 {
     int i;
     if (phase == P_MSG) { mtimer = 0; return; }
+    if (side && ui_skin() && sk_tap(x, y)) return;
+    if (side && ui_skin()) return;
     if (side && phase == P_TA) {
         if (y >= bot_y() && x >= CMDX + CMDW) {
             i = (y - bot_y() - 3) / 22;
@@ -1019,8 +1081,10 @@ static void side_status(int x, int y, int w, int h)
 }
 
 /* ---------- 원작풍 전투 UI (games\_공통\ui 그림이 있을 때) ---------- */
+#ifndef PLATE_W
 #define PLATE_W 99
 #define PLATE_H 48
+#endif
 static int sk_plate_y(void) { return GH - PLATE_H - 1; }
 /* 원작 숫자 글꼴 (num0 흰색, num1 분홍) */
 static void sk_num(int x, int y, int v, int sheet, int center, int alpha)

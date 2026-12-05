@@ -126,6 +126,7 @@ int ui_skin(void);
 Img *ui_img(const wchar_t *name);
 void img_draw_9(Img *im, int x, int y, int w, int h, int c, int alpha);
 void ui_tab(int x, int y, const wchar_t *t);
+void img_draw_zoom(Img *im, int cx, int cy, int num, int den);
 #define RGB565(r, g, b) (u16)((((r) >> 3) << 11) | (((g) >> 2) << 5) | ((b) >> 3))
 #define C_WHITE 0xFFFF
 #define C_BLACK 0x0000

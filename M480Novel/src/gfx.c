@@ -98,6 +98,21 @@ void img_draw_9(Img *im, int x, int y, int w, int h, int c, int alpha)
         }
     }
 }
+/* 그림을 num/den 배로 확대해서 화면 전체에 (cx,cy 는 확대된 좌표의 화면 왼쪽 위) */
+void img_draw_zoom(Img *im, int cx, int cy, int num, int den)
+{
+    static short mx[1024];
+    int i, j;
+    for (i = 0; i < GW && i < 1024; i++) { int sx = (cx + i) * den / num; mx[i] = (short)(sx < 0 || sx >= im->w ? -1 : sx); }
+    for (j = 0; j < GH; j++) {
+        int sy = (cy + j) * den / num;
+        u16 *d = FB + j * GW;
+        const u16 *sp;
+        if (sy < 0 || sy >= im->h) continue;
+        sp = im->px + sy * im->w;
+        for (i = 0; i < GW; i++) if (mx[i] >= 0) d[i] = sp[mx[i]];
+    }
+}
 /* 원작풍 제목 탭 */
 void ui_tab(int x, int y, const wchar_t *t)
 {
