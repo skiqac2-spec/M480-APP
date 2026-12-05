@@ -1,0 +1,1002 @@
+/* RPG 모드: 원작(넵튠 PS3) 진행 규칙표로 움직이는 월드(대륙 메뉴)·정보수집·이벤트·던전 필드
+   데이터: games\게임\rpg\  rules.txt events.txt info.txt dungeons.txt battles.txt puts.txt map\dNNN.* */
+#include "nv.h"
+#include <stdlib.h>
+#include <string.h>
+
+/* ---------- 데이터 ---------- */
+typedef struct { short ctx, ct; int a, b; short c1t; int c1v; short c1f; short c2t; int c2v; short c2f; short act; int v1, v2; } Rule;
+static Rule *rules;
+static int nrules;
+#define MAXEV 1000
+static wchar_t *evtitle[MAXEV];            /* 이벤트 번호 -> 제목 (스크립트 있는 것만) */
+static wchar_t *infotxt[MAXEV];
+static signed char infocont[MAXEV];
+#define MAXDUN 160
+typedef struct { wchar_t name[24]; int set, layout, rnd, boss, open0, sym; } Dun;
+static Dun dun[MAXDUN];
+#define MAXBAT 1200
+typedef struct { short bg, type, nf; short f[8][8]; } Bat;
+static Bat *bat;
+#define MAXPUT 800
+typedef struct { short dun, kind; wchar_t items[48]; } Put;
+static Put *put;
+static int rpg_loaded;
+static u8 put_gated[MAXPUT];
+
+/* ---------- 진행 상태 (저장됨) ---------- */
+typedef struct {
+    u32 magic;
+    u8 flag[1250];             /* 0..9999 */
+    u8 dopen[MAXDUN], dcont[MAXDUN], dclear[MAXDUN];
+    short info[400]; int ninfo;
+    short subev[200]; int nsub;
+    u8 puton[MAXPUT], putgot[MAXPUT];
+    u8 app[8];
+    int cont, gold_dummy;
+    short goods[1200];         /* gid 별 개수 (11000 미만 -> 압축 색인) */
+} RpgState;
+static RpgState R;
+#define RMAGIC 0x31475052   /* RPG1 */
+int rpg_on;                  /* RPG 모드로 진행 중 */
+
+static int fget(int i) { return i >= 0 && i < 10000 ? (R.flag[i >> 3] >> (i & 7)) & 1 : 0; }
+static void fset(int i, int v) { if (i < 0 || i >= 10000) return; if (v) R.flag[i >> 3] |= 1 << (i & 7); else R.flag[i >> 3] &= ~(1 << (i & 7)); }
+
+static const wchar_t *cont_name(int c)
+{
+    static const wchar_t *n[] = { L"", L"플래니튠", L"린박스", L"라스테이션", L"르위" };
+    return c >= 1 && c <= 4 ? n[c] : L"";
+}
+static const wchar_t *cont_bg(int c)
+{
+    static const wchar_t *n[] = { L"BG0001", L"BG0011", L"BG0014", L"BG0012", L"BG0013" };
+    return c >= 1 && c <= 4 ? n[c] : n[0];
+}
+
+/* ---------- 읽기 ---------- */
+static wchar_t *next_line(wchar_t **pp)
+{
+    wchar_t *p = *pp, *e;
+    if (!*p) return NULL;
+    e = p;
+    while (*e && *e != '\n') e++;
+    if (*e) *e++ = 0;
+    *pp = e;
+    return w_trim(p);
+}
+static wchar_t *load_rpg(const wchar_t *name)
+{
+    wchar_t p[260];
+    path_of(p, L"rpg", name, NULL);
+    return load_text(p, NULL);
+}
+static wchar_t *wdup(const wchar_t *s)
+{
+    int n = (int)wcslen(s) + 1;
+    wchar_t *d = (wchar_t *)malloc(n * sizeof(wchar_t));
+    if (d) memcpy(d, s, n * sizeof(wchar_t));
+    return d;
+}
+static int rpg_load(void)
+{
+    wchar_t *txt, *p, *l, *f[16];
+    int n;
+    if (rpg_loaded) return 1;
+    rules = (Rule *)calloc(1200, sizeof(Rule));
+    bat = (Bat *)calloc(MAXBAT, sizeof(Bat));
+    put = (Put *)calloc(MAXPUT, sizeof(Put));
+    if (!rules || !bat || !put) { err_add(L"RPG: 메모리 부족"); return 0; }
+    if ((txt = load_rpg(L"rules.txt"))) {
+        p = txt;
+        while ((l = next_line(&p)) && nrules < 1200) {
+            int v[14], k = 0;
+            wchar_t *q = l;
+            if (*l == '#' || !*l) continue;
+            while (k < 14 && *q) { v[k++] = w_atoi(q); while (*q && *q != ' ') q++; while (*q == ' ') q++; }
+            if (k < 13) continue;
+            rules[nrules].ctx = (short)v[0]; rules[nrules].ct = (short)v[1]; rules[nrules].a = v[2]; rules[nrules].b = v[3];
+            rules[nrules].c1t = (short)v[4]; rules[nrules].c1v = v[5]; rules[nrules].c1f = (short)v[6];
+            rules[nrules].c2t = (short)v[7]; rules[nrules].c2v = v[8]; rules[nrules].c2f = (short)v[9];
+            rules[nrules].act = (short)v[10]; rules[nrules].v1 = v[11]; rules[nrules].v2 = v[12];
+            nrules++;
+        }
+        free(txt);
+    } else { err_add(L"rpg\\rules.txt 없음"); return 0; }
+    if ((txt = load_rpg(L"events.txt"))) {
+        p = txt;
+        while ((l = next_line(&p))) { n = w_split(l, '|', f, 2); if (n == 2) { int e = w_atoi(f[0]); if (e > 0 && e < MAXEV) evtitle[e] = wdup(f[1]); } }
+        free(txt);
+    }
+    if ((txt = load_rpg(L"info.txt"))) {
+        p = txt;
+        while ((l = next_line(&p))) { n = w_split(l, '|', f, 3); if (n == 3) { int e = w_atoi(f[0]); if (e > 0 && e < MAXEV) { infotxt[e] = wdup(f[2]); infocont[e] = (signed char)w_atoi(f[1]); } } }
+        free(txt);
+    }
+    if ((txt = load_rpg(L"dungeons.txt"))) {
+        p = txt;
+        while ((l = next_line(&p))) {
+            n = w_split(l, '|', f, 9);
+            if (n >= 7) {
+                int d = w_atoi(f[0]);
+                if (d <= 0 || d >= MAXDUN) continue;
+                w_cpy(dun[d].name, f[1], 24); dun[d].set = w_atoi(f[2]); dun[d].layout = w_atoi(f[3]);
+                dun[d].rnd = w_atoi(f[4]); dun[d].boss = w_atoi(f[5]); dun[d].open0 = w_atoi(f[6]); dun[d].sym = n >= 9 ? w_atoi(f[8]) : 0;
+            }
+        }
+        free(txt);
+    }
+    if ((txt = load_rpg(L"battles.txt"))) {
+        p = txt;
+        while ((l = next_line(&p))) {
+            n = w_split(l, '|', f, 4);
+            if (n >= 3) {
+                int b = w_atoi(f[0]), k = 0;
+                wchar_t *fm[8];
+                if (b <= 0 || b >= MAXBAT) continue;
+                bat[b].bg = (short)w_atoi(f[1]); bat[b].type = (short)w_atoi(f[2]);
+                if (n == 4 && *f[3]) {
+                    int nf = w_split(f[3], ';', fm, 8);
+                    for (k = 0; k < nf; k++) {
+                        wchar_t *e[8];
+                        int ne = w_split(fm[k], '+', e, 8), j;
+                        for (j = 0; j < ne; j++) bat[b].f[k][j] = (short)w_atoi(e[j]);
+                    }
+                    bat[b].nf = (short)nf;
+                }
+            }
+        }
+        free(txt);
+    }
+    if ((txt = load_rpg(L"puts.txt"))) {
+        p = txt;
+        while ((l = next_line(&p))) {
+            n = w_split(l, '|', f, 6);
+            if (n >= 5) {
+                int i = w_atoi(f[0]);
+                if (i <= 0 || i >= MAXPUT) continue;
+                put[i].dun = (short)w_atoi(f[1]); put[i].kind = (short)w_atoi(f[2]);
+                if (n == 6) w_cpy(put[i].items, f[5], 48);
+            }
+        }
+        free(txt);
+    }
+    rpg_loaded = 1;
+    return 1;
+}
+int rpg_available(void) { wchar_t p[260]; u32 s, m; path_of(p, L"rpg", L"rules.txt", NULL); return plat_fstat(p, &s, &m); }
+
+/* ---------- 규칙 실행기 ---------- */
+static int cur_dun, cur_node_id, last_battle, last_win, last_event, last_put;
+static int hdr_ok, hdr_ctx;
+typedef struct { short ctx[4]; short nctx; short idx; } Scan;
+static Scan stk[8];
+static int nstk;
+static int waiting;          /* 1: 이벤트/전투 끝나기를 기다림 */
+static int pend_move = -1;
+static int pend_dun;   /* 이동 액션 (대륙 번호) */
+static int idle_post;
+static int arrived;          /* 대륙에 막 도착함 (1001 규칙) */
+static wchar_t wtoast[48]; static int wtoast_t;
+static int sym_put;          /* 싸우는 중인 심볼/보스 지점 */
+
+static int cond(int t, int v)
+{
+    switch (t) {
+    case 2: return fget(v);
+    case 9: return R.cont == v;
+    case 202: return cur_node_id == v;
+    case 204: return cur_dun > 0 && R.dclear[cur_dun] > v;
+    case 201: return last_put == v;
+    default: return 0;           /* 8(회차 데이터) 13 등: 처음 진행으로 간주 */
+    }
+}
+static int in_scan(Scan *s, int ctx) { int i; for (i = 0; i < s->nctx; i++) if (s->ctx[i] == ctx) return 1; return 0; }
+static int match1(Rule *r, Scan *s);
+static int match(Rule *r, Scan *s)
+{
+    int ok;
+    if (!in_scan(s, r->ctx)) return 0;
+    /* 동작 없는 규칙 = 바로 뒤 규칙들의 조건 머리 */
+    if (r->ct == 0 && r->a == 0 && r->ctx == hdr_ctx && hdr_ctx) { if (!hdr_ok) return 0; }
+    ok = match1(r, s);
+    /* 던전 안 이벤트는 한 번만 (원작은 진행 번호로 막힘) */
+    if (ok && (r->act == 4 || r->act == 7) && (r->ctx == 2011 || r->ctx == 2012 || r->ctx == 2032) && fget(3000 + r->v1)) ok = 0;
+    if (r->act == 0) { hdr_ok = ok; hdr_ctx = r->ctx; return 0; }
+    if (!(r->ct == 0 && r->a == 0)) hdr_ctx = 0;
+    return ok;
+}
+static int match1(Rule *r, Scan *s)
+{
+    switch (r->ct) {
+    case 2: if (fget(r->a) != (r->b ? 1 : 0)) return 0; break;
+    case 9: if (r->a != R.cont) return 0; break;
+    case 11: if (r->a != cur_dun) return 0; break;
+    case 300: if (r->a != last_battle) return 0; break;
+    case 0: break;
+    default: return 0;
+    }
+    if (r->c1t == 201) { if (cond(201, r->c1v) != (r->c1f ? 0 : 1)) return 0; }
+    else if (r->c1t && cond(r->c1t, r->c1v) != (r->c1f ? 1 : 0)) return 0;
+    if (r->c2t == 202 || r->c2t == 201) { if (!cond(r->c2t, r->c2v)) return 0; }
+    else if (r->c2t && cond(r->c2t, r->c2v) != (r->c2f > 0 ? 1 : 0)) return 0;
+    return 1;
+}
+static void push_scan(int a, int b, int c, int d)
+{
+    Scan *s;
+    if (nstk >= 8) return;
+    s = &stk[nstk++];
+    s->ctx[0] = (short)a; s->ctx[1] = (short)b; s->ctx[2] = (short)c; s->ctx[3] = (short)d;
+    s->nctx = (short)(d ? 4 : c ? 3 : b ? 2 : 1);
+    s->idx = 0;
+    hdr_ctx = 0;
+}
+static void info_add(int pid) { int i; for (i = 0; i < R.ninfo; i++) if (R.info[i] == pid) return; if (R.ninfo < 400) R.info[R.ninfo++] = (short)pid; }
+static void sub_add(int e) { int i; for (i = 0; i < R.nsub; i++) if (R.subev[i] == e) return; if (R.nsub < 200) R.subev[R.nsub++] = (short)e; }
+static void play_event(int e);
+static void start_battle(int b, int boss);
+static void world_enter(void);
+static void field_leave(void);
+static void field_enter(int d);
+
+/* 액션 하나. 기다려야 하면 1 */
+#ifdef RPGDBG
+#include <stdio.h>
+#endif
+static int exec(Rule *r)
+{
+#ifdef RPGDBG
+    fprintf(stderr, "RULE ctx%d ct%d a%d b%d -> act%d %d %d (cont%d dun%d node%d bat%d)\n", r->ctx, r->ct, r->a, r->b, r->act, r->v1, r->v2, R.cont, cur_dun, cur_node_id, last_battle);
+#endif
+    switch (r->act) {
+    case 2: info_add(r->v1); return 0;
+    case 3: if (r->v1 > 0 && r->v1 < MAXDUN) { R.dopen[r->v1] = 1; if (!R.dcont[r->v1]) R.dcont[r->v1] = (u8)(R.cont ? R.cont : 1); } return 0;
+    case 4: case 7:
+        if (r->v1 > 0 && r->v1 < MAXEV) { play_event(r->v1); return waiting; }
+        return 0;
+    case 5: sub_add(r->v1); return 0;
+    case 6: return 0;                                 /* 시스템 변수 (연출용) */
+    case 8: fset(4500 + r->v1, 1); return 0;          /* 던전 진행 플래그 */
+    case 9: pend_move = r->v1; return 0;
+    case 10: pend_dun = r->v1; return 0;              /* 던전으로 바로 이동 */
+    case 11: start_battle(r->v1, 1); return 1;
+    case 12: fset(r->v1, r->v2); return 0;
+    case 13: rpg_on = 0; ui_ending(); return 1;
+    }
+    return 0;
+}
+/* 쌓인 검사를 계속. 이벤트/전투가 시작되면 멈춤 */
+static void run_rules(void)
+{
+    while (nstk && !waiting) {
+        Scan *s = &stk[nstk - 1];
+        int found = 0;
+        while (s->idx < nrules) {
+            Rule *r = &rules[s->idx++];
+            if (match(r, s)) {
+                found = 1;
+                if (exec(r)) return;            /* 기다림: 돌아오면 이어서 */
+                if (waiting) return;
+                break;
+            }
+        }
+        if (!found && s->idx >= nrules) nstk--;
+    }
+    if (waiting) return;
+    /* 쌓인 검사가 다 끝나면 '이벤트 뒤' 규칙(3012)을 한 번 더 본다 (이벤트 연쇄) */
+    if (!idle_post) {
+        idle_post = 1;
+        push_scan(3012, 0, 0, 0);
+        run_rules();
+        return;
+    }
+    idle_post = 0;
+    last_battle = 0;
+    /* 할 일 끝: 이동 처리 후 제자리로 */
+    if (pend_dun > 0 && pend_dun < MAXDUN) { int d = pend_dun; pend_dun = 0; pend_move = -1; R.dopen[d] = 1; if (!R.dcont[d]) R.dcont[d] = (u8)(R.cont ? R.cont : 1); field_enter(d); return; }
+    pend_dun = 0;
+    if (pend_move >= 0) {
+        int c = pend_move;
+        pend_move = -1;
+        if (c >= 1 && c <= 4) { R.cont = c; R.app[c] = 9; }
+        arrived = 1;
+        if (cur_dun) field_leave(); else world_enter();
+        return;
+    }
+    if (cur_dun) set_mode(M_FIELD); else world_enter();
+}
+/* 이벤트·전투가 끝난 뒤 공통으로 보는 규칙 (전투 직후 -> 이벤트 연쇄) */
+static void after_action(int was_battle)
+{
+    if (was_battle) push_scan(3001, 3011, 3012, 0);
+    idle_post = 0;
+    run_rules();
+}
+
+/* ---------- 이벤트 / 전투 ---------- */
+static void play_event(int e)
+{
+    wchar_t f[16];
+    fset(3000 + e, 1);
+    last_event = e;
+    if (e >= MAXEV || !evtitle[e]) return;          /* 스크립트 없는 진행 번호: 표시만 */
+    f[0] = 'e'; f[1] = (wchar_t)('0' + e / 1000 % 10); f[2] = (wchar_t)('0' + e / 100 % 10);
+    f[3] = (wchar_t)('0' + e / 10 % 10); f[4] = (wchar_t)('0' + e % 10); f[5] = 0;
+    waiting = 1;
+    vn_reset();
+    if (!vn_start(f, NULL)) waiting = 0;
+}
+void rpg_event_done(void)
+{
+    int i, j;
+    if (!rpg_on) return;
+    waiting = 0;
+    for (i = 0; i < nmdefs; i++) if (mdefs[i].join_ev && mdefs[i].join_ev == last_event) {
+        int have = 0;
+        for (j = 0; j < S.nparty; j++) if (S.mem[S.party[j]].def == i) have = 1;
+        if (!have && S.nparty < 4) member_join(i);
+    }
+    vn_reset();
+    after_action(0);
+}
+static const wchar_t *battle_bg(int set)
+{
+    switch (set / 100) {
+    case 1: return L"BG0107";
+    case 2: return L"BG0110";
+    case 3: return L"BG0089";
+    case 4: return L"BG0186";
+    case 5: return L"BG0103";
+    case 6: return L"BG0016";
+    case 8: return L"BG0024";
+    default: return L"BG0186";
+    }
+}
+static void start_battle(int b, int boss)
+{
+    wchar_t list[200];
+    int k, j;
+    Bat *B;
+    if (b <= 0 || b >= MAXBAT || !bat[b].nf) { last_battle = b; last_win = 1; return; }
+    B = &bat[b];
+    k = rnd(B->nf);
+    list[0] = 0;
+    for (j = 0; j < 4 && B->f[k][j]; j++) {            /* 화면 폭: 적은 4마리까지 */
+        wchar_t t[12];
+        w_fmt(t, 12, j ? L"+E%d" : L"E%d", B->f[k][j]);
+        w_cat(list, t, 200);
+    }
+    last_battle = b;
+    waiting = 1;
+    { extern int battle_force_tf; if (B->f[k][0] >= 56 && B->f[k][0] <= 58) battle_force_tf = 1; }
+    battle_start(list, boss, battle_bg(B->bg), boss, boss ? G.bgm_boss : NULL);
+}
+void rpg_battle_done(int won)
+{
+    if (!rpg_on) return;
+#ifdef RPGDBG
+    { int i; fprintf(stderr, "BATTLE %d %s lv", last_battle, won ? "WIN" : "LOSE"); for (i = 0; i < S.nparty; i++) fprintf(stderr, " %d(%d/%d)", S.mem[S.party[i]].lv, S.mem[S.party[i]].hp, S.mem[S.party[i]].mhp); fprintf(stderr, "\n"); }
+#endif
+    waiting = 0;
+    last_win = won;
+    if (!won && cur_dun) {           /* 던전에서 전멸: 대륙으로 돌아가 회복 (진행은 유지) */
+        sym_put = 0; nstk = 0; idle_post = 0; last_battle = 0;
+        field_leave();
+        w_cpy(wtoast, L"전멸했다… 일단 마을로 돌아왔다", 48); wtoast_t = 60;
+        return;
+    }
+    if (!won) { int i; for (i = 0; i < S.nparty; i++) { Member *m = &S.mem[S.party[i]]; m->hp = m->mhp; } }   /* 이야기 전투: 져도 진행 */
+    if (won && sym_put) { R.putgot[sym_put] = 1; }
+    sym_put = 0;
+    if (cur_dun && last_battle && (last_battle == dun[cur_dun].boss || last_battle == dun[cur_dun].sym)) {
+        if (R.dclear[cur_dun] < 250) R.dclear[cur_dun]++;
+        push_scan(2099, 0, 0, 0);
+    }
+    after_action(1);
+}
+
+/* ---------- 월드 (대륙 메뉴) ---------- */
+enum { WM_TOP, WM_EVENT, WM_INFO, WM_INFOVIEW, WM_DUN, WM_MOVE };
+static int wm, wsel, wtop, wlist[256], nwlist, wview;
+static const wchar_t *wtop_items[] = { L"이벤트", L"정보수집", L"던전", L"대륙 이동", L"파티", L"저장", L"불러오기", L"타이틀로" };
+#define NWTOP 8
+static int event_list(int *out, int max)
+{
+    /* 지금 대륙의 이벤트 목록: 이벤트목록(1021) 규칙 중 지금 조건이 맞는 '이벤트' + 받은 서브 이벤트 */
+    Scan s;
+    int i, n = 0, j;
+    s.ctx[0] = 1021; s.nctx = 1;
+    for (i = 0; i < nrules && n < max; i++) {
+        Rule *r = &rules[i];
+        if ((r->act == 7 || r->act == 4) && match(r, &s) && !fget(3000 + r->v1)) {
+            for (j = 0; j < n; j++) if (out[j] == r->v1) break;
+            if (j == n) out[n++] = r->v1;
+        }
+    }
+    for (i = 0; i < R.nsub && n < max; i++) if (!fget(3000 + R.subev[i]) && evtitle[R.subev[i]]) out[n++] = R.subev[i];
+    return n;
+}
+static int info_list(int *out, int max)
+{
+    int i, n = 0;
+    for (i = R.ninfo - 1; i >= 0 && n < max; i--) {
+        int p = R.info[i];
+        if (p < MAXEV && infotxt[p] && (infocont[p] == 0 || infocont[p] == R.cont || 1)) out[n++] = p;
+    }
+    return n;
+}
+static int dun_list(int *out, int max)
+{
+    int i, n = 0;
+    for (i = 1; i < MAXDUN && n < max; i++) if ((R.dopen[i] || dun[i].open0 == 1 && i == 1) && dun[i].name[0] && (R.dcont[i] == R.cont || !R.dcont[i])) out[n++] = i;
+    return n;
+}
+static void world_enter(void)
+{
+    cur_dun = 0;
+    if (!R.cont) R.cont = 1;
+    set_mode(M_WORLD);
+    wm = WM_TOP; wsel = 0;
+    play_bgm_name(L"BGM004");
+    /* 도착/메뉴 열 때 자동 규칙 */
+    if (!waiting && !nstk) {
+        static int depth;
+        if (depth) return;
+        depth = 1;
+        if (arrived) push_scan(1001, 1002, 1031, 0); else push_scan(1002, 1031, 0, 0);
+        arrived = 0;
+        run_rules();
+        depth = 0;
+    }
+}
+static void open_info(void)
+{
+    /* 정보수집: 규칙(1011) 실행 -> 정보 추가/던전 개방/이벤트 */
+    push_scan(1011, 0, 0, 0);
+    wm = WM_INFO; wsel = 0; wtop = 0;
+    run_rules();
+    if (mode == M_WORLD) { nwlist = info_list(wlist, 256); wm = WM_INFO; }
+}
+/* 대륙 개방: 원작 순서 (플래니튠 -> 라스테이션 -> 르위 -> 린박스) */
+static int cont_open(int c) { return c == 1 || (c == 3 && fget(3035)) || (c == 4 && fget(3311)) || (c == 2 && fget(3347)) || R.app[c] == 9; }
+static void move_list(void)
+{
+    int c;
+    nwlist = 0;
+    for (c = 1; c <= 4; c++) if (c != R.cont && cont_open(c)) wlist[nwlist++] = c;
+}
+void rpg_key(int k);
+static void field_enter(int d);
+static void wkey(int k)
+{
+    int n = wm == WM_TOP ? NWTOP : nwlist;
+    if (k == K_SOFTR) k = K_OK;
+    if (k == K_SOFTL) k = K_BACK;
+    if (wm == WM_INFOVIEW) { if (k == K_OK || k == K_BACK) { wm = WM_INFO; se_cancel(); } return; }
+    if (k == K_UP && n) { wsel = (wsel + n - 1) % n; se_cur(); }
+    else if (k == K_DOWN && n) { wsel = (wsel + 1) % n; se_cur(); }
+    else if (k == K_BACK) { if (wm != WM_TOP) { wm = WM_TOP; wsel = 0; se_cancel(); } }
+    else if (k == K_OK) {
+        if (wm == WM_TOP) {
+            se_ok();
+            switch (wsel) {
+            case 0: nwlist = event_list(wlist, 256); wm = WM_EVENT; wsel = 0; break;
+            case 1: open_info(); break;
+            case 2: nwlist = dun_list(wlist, 256); wm = WM_DUN; wsel = 0; break;
+            case 3: move_list(); wm = WM_MOVE; wsel = 0; break;
+            case 4: ui_open_menu(M_WORLD); break;
+            case 5: ui_open_saveload(1, M_WORLD); break;
+            case 6: ui_open_saveload(0, M_WORLD); break;
+            case 7: rpg_on = 0; ui_title_enter(); break;
+            }
+        } else if (wm == WM_EVENT && nwlist) {
+            int e = wlist[wsel];
+            se_ok();
+            wm = WM_TOP;
+            play_event(e);
+            if (!waiting) after_action(0);
+        } else if (wm == WM_INFO && nwlist) {
+            int p = wlist[wsel];
+            se_ok();
+            fset(3000 + p, 1);
+            wview = p; wm = WM_INFOVIEW;
+        } else if (wm == WM_DUN && nwlist) {
+            se_ok();
+            field_enter(wlist[wsel]);
+        } else if (wm == WM_MOVE && nwlist) {
+            se_ok();
+            R.cont = wlist[wsel];
+            arrived = 1;
+            world_enter();
+        }
+    }
+    if (wm != WM_TOP) { if (wsel < wtop) wtop = wsel; if (wsel >= wtop + 9) wtop = wsel - 8; }
+}
+static void wrender(void)
+{
+    int i, y;
+    Img *b = img_get(L"bg", cont_bg(R.cont), FIT_COVER, GW, GH);
+    wchar_t t[64];
+    if (b) img_draw(b, 0, 0, 1, 256); else fill(0, 0, GW, GH, RGB565(20, 10, 40));
+    win(4, 4, GW - 8, 26);
+    text(GW / 2, 8, cont_name(R.cont), ui_name, T_CENTER | T_MID | T_SHADOW);
+    if (S.nparty) { w_fmt(t, 64, L"%d%s", S.gold, G.money); text(GW - 12, 10, t, C_YEL, T_RIGHT | T_SHADOW); }
+    if (wm == WM_TOP) {
+        int ne = 0, ni = 0, k;
+        int tmp[64];
+        ne = event_list(tmp, 64);
+        for (k = 0; k < R.ninfo; k++) if (!fget(3000 + R.info[k])) ni++;
+        win(8, 40, 132, NWTOP * 20 + 12);
+        for (i = 0; i < NWTOP; i++) {
+            y = 48 + i * 20;
+            if (i == wsel) { win_sel(12, y - 2, 124, 19); cursor(14, y + 2, C_WHITE); }
+            text(28, y, wtop_items[i], C_WHITE, T_MID | T_SHADOW);
+            if (i == 0 && ne) { w_fmt(t, 64, L"%d", ne); text(132, y + 2, t, C_YEL, T_RIGHT | T_SHADOW); }
+            if (i == 1 && ni) text(132, y + 2, L"NEW", C_ORANGE, T_RIGHT | T_SHADOW);
+        }
+        return;
+    }
+    if (wm == WM_INFOVIEW) {
+        int st[12], ln[12], n, j;
+        wchar_t body[400];
+        const wchar_t *s = infotxt[wview] ? infotxt[wview] : L"";
+        int o = 0;
+        for (j = 0; s[j] && o < 398; j++) {
+            if (s[j] == '#' && s[j + 1] == 'n') { body[o++] = ' '; j++; continue; }
+            body[o++] = s[j];
+        }
+        body[o] = 0;
+        win(8, 40, GW - 16, GH - 52);
+        text(GW / 2, 48, L"정보수집", C_YEL, T_CENTER | T_SHADOW);
+        n = wrap_text(body, GW - 40, T_MID, st, ln, 12);
+        for (j = 0; j < n; j++) textn(20, 70 + j * 18, body + st[j], ln[j], C_WHITE, T_MID | T_SHADOW);
+        return;
+    }
+    {
+        const wchar_t *hd = wm == WM_EVENT ? L"이벤트" : wm == WM_INFO ? L"정보수집" : wm == WM_DUN ? L"던전" : L"대륙 이동";
+        win(8, 40, GW - 16, GH - 52);
+        text(20, 46, hd, C_YEL, T_SHADOW);
+        if (!nwlist) text(GW / 2, 120, wm == WM_EVENT ? L"이벤트가 없습니다" : L"없음", C_GRAY, T_CENTER | T_MID);
+        for (i = wtop; i < nwlist && i < wtop + 9; i++) {
+            const wchar_t *nm = L"";
+            u16 c = C_WHITE;
+            y = 66 + (i - wtop) * 22;
+            if (wm == WM_EVENT) nm = evtitle[wlist[i]] ? evtitle[wlist[i]] : L"?";
+            else if (wm == WM_INFO) {
+                static wchar_t tt[40];
+                const wchar_t *s = infotxt[wlist[i]] ? infotxt[wlist[i]] : L"";
+                int j, o = 0;
+                for (j = 0; s[j] && o < 15; j++) { if (s[j] == '#' && s[j + 1] == 'n') { j++; continue; } tt[o++] = s[j]; }
+                tt[o] = 0; if (s[j]) w_cat(tt, L"…", 40);
+                nm = tt;
+                if (!fget(3000 + wlist[i])) c = C_YEL;
+            } else if (wm == WM_DUN) nm = dun[wlist[i]].name;
+            else nm = cont_name(wlist[i]);
+            if (i == wsel) { win_sel(14, y - 2, GW - 28, 20); cursor(16, y + 2, C_WHITE); }
+            text(30, y, nm, c, T_MID | T_SHADOW);
+        }
+        if (wm == WM_DUN && nwlist) {
+            int d = wlist[wsel];
+            if (R.dclear[d]) text(GW - 20, 46, L"클리어", C_GREEN, T_RIGHT | T_SHADOW);
+        }
+    }
+    if (wtoast_t) { wtoast_t--; win(10, GH - 40, GW - 20, 30); text(GW / 2, GH - 33, wtoast, C_WHITE, T_CENTER | T_MID | T_SHADOW); }
+}
+
+/* ---------- 던전 필드 ---------- */
+typedef struct { int id, x, y; } FNode;
+static FNode fnode[120];
+static int nfnode, fw, fh;
+typedef struct { int id, kind, x, y; } FPut;
+static FPut fput[40];
+static int nfput;
+static int px_, py_, pdir, pstep, enc_left, fmsg_t, ftick;
+static wchar_t fmsg[64];
+static int field_menu, fmsel;
+static u8 *fmask;
+static int fmask_w, fmask_h;
+static wchar_t fmapname[16];
+
+static void dpad(wchar_t *o, int d, const wchar_t *suf)
+{
+    o[0] = 'd'; o[1] = (wchar_t)('0' + d / 100 % 10); o[2] = (wchar_t)('0' + d / 10 % 10); o[3] = (wchar_t)('0' + d % 10); o[4] = 0;
+    w_cat(o, suf, 24);
+}
+static void load_field(int d)
+{
+    wchar_t nm[24], *txt, *p, *l;
+    Img *m;
+    nfnode = nfput = 0;
+    w_cpy(nm, L"map\\", 24); dpad(nm + 4, d, L".txt");
+    txt = load_rpg(nm);
+    if (txt) {
+        p = txt;
+        l = next_line(&p);
+        if (l) { fw = w_atoi(l); while (*l && *l != ' ') l++; fh = w_atoi(l); }
+        while ((l = next_line(&p))) {
+            wchar_t *f[6];
+            int n = w_split(l, ' ', f, 6);
+            if (l[0] == 'N' && n >= 4 && nfnode < 120) { fnode[nfnode].id = w_atoi(f[1]); fnode[nfnode].x = w_atoi(f[2]); fnode[nfnode].y = w_atoi(f[3]); nfnode++; }
+            if (l[0] == 'P' && n >= 5 && nfput < 40) { fput[nfput].id = w_atoi(f[1]); fput[nfput].kind = w_atoi(f[2]); fput[nfput].x = w_atoi(f[3]); fput[nfput].y = w_atoi(f[4]); nfput++; }
+        }
+        free(txt);
+    }
+    dpad(fmapname, d, L"");
+    free(fmask); fmask = NULL;
+    dpad(nm, d, L"_mask");
+    m = img_get(L"rpg\\map", nm, FIT_NONE, 0, 0);
+    if (m) {
+        int i;
+        fmask_w = m->w; fmask_h = m->h;
+        fmask = (u8 *)malloc(m->w * m->h);
+        if (fmask) for (i = 0; i < m->w * m->h; i++) fmask[i] = m->px[i] > 0x4000;
+    }
+}
+static int walkable(int x, int y)
+{
+    if (!fmask) return 1;
+    if (x < 0 || y < 0 || x >= fmask_w || y >= fmask_h) return 0;
+    return fmask[y * fmask_w + x];
+}
+static void fsay(const wchar_t *s) { w_cpy(fmsg, s, 64); fmsg_t = 50; }
+static void field_enter(int d)
+{
+    if (d <= 0 || d >= MAXDUN) return;
+    cur_dun = d; cur_node_id = 0;
+    load_field(d);
+    if (nfnode) { px_ = fnode[0].x; py_ = fnode[0].y; cur_node_id = fnode[0].id; }
+    else { px_ = fw / 2; py_ = fh / 2; }
+    pdir = 2; pstep = 0; enc_left = 120 + rnd(120);
+    field_menu = 0;
+    set_mode(M_FIELD);
+    play_bgm_name(L"BGM006");
+    fsay(dun[d].name);
+    push_scan(2011, 0, 0, 0);
+    run_rules();
+}
+static void field_leave(void)
+{
+    int i;
+    for (i = 0; i < S.nparty; i++) { Member *m = &S.mem[S.party[i]]; m->hp = m->mhp; m->sp = m->msp; }   /* 마을로 돌아오면 회복 */
+    cur_dun = 0;
+    free(fmask); fmask = NULL;
+    world_enter();
+}
+static void give_put(int id)
+{
+    wchar_t buf[48], *it[3], msg[64];
+    int n, i;
+#ifdef RPGDBG
+    fprintf(stderr, "PUT %d at %d,%d\n", id, px_, py_);
+#endif
+    R.putgot[id] = 1;
+    last_put = id;
+    w_cpy(buf, put[id].items, 48);
+    n = w_split(buf, ';', it, 3);
+    msg[0] = 0;
+    for (i = 0; i < n; i++) {
+        wchar_t *f[3];
+        if (w_split(it[i], ':', f, 3) == 3) {
+            int g = w_atoi(f[0]), c = w_atoi(f[2]);
+            if (g >= 0 && g < 1200) R.goods[g] += (short)c;
+            else if (g >= 8000 && g < 8000 + 200) R.goods[1000 + (g - 8000) % 200] += (short)c;
+            if (!msg[0]) w_fmt(msg, 64, L"%s x%d 을(를) 손에 넣었다!", f[1], c);
+            if (g == 9001) { int k = find_item(L"네프비탄"); if (k >= 0) inv_add(k, c / 5 > 0 ? c / 5 : 1); }
+        }
+    }
+    if (!msg[0]) w_cpy(msg, L"아무것도 없었다", 64);
+    josa_fix(msg);
+    fsay(msg);
+    se_ok();
+    push_scan(2032, 0, 0, 0);
+    run_rules();
+}
+static void field_check(void)
+{
+    int i;
+    for (i = 0; i < nfput; i++) {
+        int id = fput[i].id, dx = fput[i].x - px_, dy = fput[i].y - py_, b;
+        if ((fput[i].kind != 9 && fput[i].kind != 10) || id <= 0 || id >= MAXPUT || R.putgot[id]) continue;
+        b = fput[i].kind == 9 ? dun[cur_dun].sym : dun[cur_dun].boss;
+        if (b <= 0 || dx * dx + dy * dy >= 16 * 16) continue;
+        sym_put = id; last_put = id;
+        fsay(fput[i].kind == 10 ? L"강한 기척이 느껴진다…!" : L"몬스터가 길을 막고 있다!");
+        start_battle(b, 1);
+        return;
+    }
+    for (i = 0; i < nfnode; i++) {
+        int dx = fnode[i].x - px_, dy = fnode[i].y - py_;
+        if (dx * dx + dy * dy < 16 * 16 && fnode[i].id != cur_node_id) {
+            cur_node_id = fnode[i].id;
+            push_scan(2012, 0, 0, 0);
+            run_rules();
+            return;
+        }
+    }
+}
+static int near_put(void)
+{
+    int i;
+    for (i = 0; i < nfput; i++) {
+        int id = fput[i].id, dx = fput[i].x - px_, dy = fput[i].y - py_;
+        if (id <= 0 || id >= MAXPUT || R.putgot[id] || (fput[i].kind != 1 && fput[i].kind != 2)) continue;
+        if (dx * dx + dy * dy < 14 * 14) return id;
+    }
+    return 0;
+}
+static int at_exit(void)
+{
+    int dx, dy;
+    if (!nfnode) return 1;
+    dx = fnode[0].x - px_; dy = fnode[0].y - py_;
+    return dx * dx + dy * dy < 20 * 20;
+}
+static int held_dir;
+void rpg_keyup(int k) { (void)k; held_dir = 0; }
+static void field_step(int dx, int dy)
+{
+    int nx = px_ + dx, ny = py_ + dy, moved = 0;
+    if (walkable(nx, ny)) { px_ = nx; py_ = ny; moved = 1; }
+    else if (dx && walkable(px_ + dx, py_)) { px_ += dx; moved = 1; }
+    else if (dy && walkable(px_, py_ + dy)) { py_ += dy; moved = 1; }
+    if (!moved) return;
+    pstep++;
+    if (dun[cur_dun].rnd > 0) {
+        enc_left -= 3;
+        if (enc_left <= 0) { enc_left = 140 + rnd(160); start_battle(dun[cur_dun].rnd, 0); return; }
+    }
+    field_check();
+}
+static const wchar_t *fmenu_items[] = { L"계속 탐색", L"파티", L"던전에서 나가기" };
+static void fkey(int k)
+{
+    if (k == K_SOFTR) k = K_OK;
+    if (k == K_SOFTL || k == K_MENU) { if (!field_menu) { field_menu = 1; fmsel = 0; se_ok(); return; } k = K_BACK; }
+    if (field_menu) {
+        if (k == K_UP) { fmsel = (fmsel + 2) % 3; se_cur(); }
+        else if (k == K_DOWN) { fmsel = (fmsel + 1) % 3; se_cur(); }
+        else if (k == K_BACK) { field_menu = 0; se_cancel(); }
+        else if (k == K_OK) {
+            se_ok();
+            field_menu = 0;
+            if (fmsel == 1) ui_open_menu(M_FIELD);
+            else if (fmsel == 2) field_leave();
+        }
+        return;
+    }
+    switch (k) {
+    case K_UP: held_dir = 1; pdir = 1; field_step(0, -6); break;
+    case K_DOWN: held_dir = 2; pdir = 2; field_step(0, 6); break;
+    case K_LEFT: held_dir = 3; pdir = 3; field_step(-6, 0); break;
+    case K_RIGHT: held_dir = 4; pdir = 4; field_step(6, 0); break;
+    case K_OK: {
+        int id = near_put();
+        if (id) give_put(id);
+        else if (at_exit()) { field_menu = 1; fmsel = 0; }
+        break;
+    }
+    }
+}
+static void frender(void)
+{
+    Img *m = img_get(L"rpg\\map", fmapname, FIT_NONE, 0, 0);
+    int cx = px_ - GW / 2, cy = py_ - (GH - 30) / 2, i;
+    wchar_t t[64];
+    fill(0, 0, GW, GH, RGB565(6, 6, 12));
+    if (m) {
+        if (cx > m->w - GW) cx = m->w - GW;
+        if (cy > m->h - GH) cy = m->h - GH;
+        if (cx < 0) cx = m->w < GW ? (m->w - GW) / 2 : 0;
+        if (cy < 0) cy = m->h < GH ? (m->h - GH) / 2 : 0;
+        img_draw_sub(m, cx > 0 ? cx : 0, cy > 0 ? cy : 0, GW, GH, cx < 0 ? -cx : 0, cy < 0 ? -cy : 0, 256, 0, 0, 0);
+    }
+    /* 보물·채집 */
+    for (i = 0; i < nfput; i++) {
+        int id = fput[i].id, x = fput[i].x - cx, y = fput[i].y - cy;
+        if (id <= 0 || id >= MAXPUT || R.putgot[id] || (fput[i].kind != 1 && fput[i].kind != 2)) continue;
+        if (fput[i].kind == 1) { fill(x - 6, y - 5, 13, 10, RGB565(170, 110, 40)); box(x - 6, y - 5, 13, 10, C_YEL); fill(x - 1, y - 2, 3, 3, C_YEL); }
+        else if ((ftick >> 2) & 1) { fill(x - 1, y - 5, 3, 11, C_WHITE); fill(x - 5, y - 1, 11, 3, C_WHITE); }
+        else fill(x - 2, y - 2, 5, 5, RGB565(180, 255, 255));
+    }
+    /* 심볼 적 / 보스 */
+    for (i = 0; i < nfput; i++) {
+        int id = fput[i].id, x = fput[i].x - cx, y = fput[i].y - cy, r, b;
+        if ((fput[i].kind != 9 && fput[i].kind != 10) || id <= 0 || id >= MAXPUT || R.putgot[id]) continue;
+        b = fput[i].kind == 9 ? dun[cur_dun].sym : dun[cur_dun].boss;
+        if (b <= 0) continue;
+        r = 7 + ((ftick >> 2) & 3);
+        blend(x - r, y - r, r * 2 + 1, r * 2 + 1, RGB565(255, 40, 40), 110);
+        fill(x - 4, y - 4, 9, 9, RGB565(200, 20, 40)); box(x - 4, y - 4, 9, 9, C_WHITE);
+        fill(x, y - 2, 1, 3, C_WHITE); fill(x, y + 2, 1, 1, C_WHITE);
+    }
+    /* 출구 */
+    if (nfnode) { int x = fnode[0].x - cx, y = fnode[0].y - cy; box(x - 10, y - 10, 21, 21, ((ftick >> 3) & 1) ? C_GREEN : RGB565(40, 140, 60)); }
+    /* 주인공 */
+    {
+        SprSet *ss = NULL;
+        static SprSet fs;
+        static int fs_loaded;
+        int x = px_ - cx, y = py_ - cy;
+        if (!fs_loaded) { fs_loaded = spr_load(&fs, L"필드") ? 1 : -1; }
+        if (fs_loaded > 0) ss = &fs;
+        if (ss) {
+            static const wchar_t *an[] = { L"아래", L"위", L"아래", L"왼쪽", L"오른쪽" };
+            int ai = spr_find(ss, an[pdir]);
+            if (ai < 0) ai = 0;
+            spr_draw(ss, ai, held_dir ? (pstep / 2) % ss->an[ai].n : 0, x, y + 4, 256, 0, 0, 0);
+        } else {
+            fill(x - 5, y - 12, 11, 14, RGB565(200, 140, 255)); fill(x - 4, y - 18, 9, 7, RGB565(255, 220, 200));
+            box(x - 5, y - 12, 11, 14, C_WHITE);
+        }
+    }
+    /* 위: 던전 이름 */
+    blend(0, 0, GW, 20, C_BLACK, 150);
+    text(6, 3, dun[cur_dun].name, C_WHITE, T_SHADOW);
+    if (near_put()) text(GW - 6, 3, L"확인: 조사", C_YEL, T_RIGHT | T_SHADOW);
+    else if (at_exit()) text(GW - 6, 3, L"확인: 나가기", C_GREEN, T_RIGHT | T_SHADOW);
+    if (fmsg_t) { win(10, GH - 40, GW - 20, 30); text(GW / 2, GH - 33, fmsg, C_WHITE, T_CENTER | T_MID | T_SHADOW); }
+    if (field_menu) {
+        win(GW - 150, 40, 140, 3 * 22 + 12);
+        for (i = 0; i < 3; i++) {
+            int y = 48 + i * 22;
+            if (i == fmsel) { win_sel(GW - 146, y - 2, 132, 20); cursor(GW - 144, y + 2, C_WHITE); }
+            text(GW - 128, y, fmenu_items[i], C_WHITE, T_MID | T_SHADOW);
+        }
+    }
+    (void)t;
+}
+
+/* ---------- 바깥에서 부르는 것 ---------- */
+void rpg_new_game(void)
+{
+    if (!rpg_load()) return;
+    memset(&R, 0, sizeof(R));
+    R.magic = RMAGIC; R.cont = 1;
+    rpg_on = 1; cur_dun = 0; nstk = 0; waiting = 0; pend_move = -1;
+    push_scan(101, 0, 0, 0);
+    run_rules();
+}
+void rpg_key(int k) { if (mode == M_WORLD) wkey(k); else if (mode == M_FIELD) fkey(k); }
+void rpg_tap(int x, int y)
+{
+    if (mode == M_WORLD) {
+        if (wm == WM_TOP) { if (x < 140 && y >= 46 && y < 46 + NWTOP * 20) { int i = (y - 46) / 20; if (i == wsel) wkey(K_OK); else { wsel = i; se_cur(); } } }
+        else if (wm == WM_INFOVIEW) wkey(K_OK);
+        else if (y >= 64 && y < 64 + 9 * 22) { int i = wtop + (y - 64) / 22; if (i < nwlist) { if (i == wsel) wkey(K_OK); else { wsel = i; se_cur(); } } }
+        else if (y < 40) wkey(K_BACK);
+    } else if (mode == M_FIELD) {
+        int dx = x - GW / 2, dy = y - GH / 2;
+        if (field_menu) { if (y >= 46 && y < 46 + 66 && x > GW - 150) { fmsel = (y - 46) / 22; fkey(K_OK); } else fkey(K_BACK); return; }
+        if (dx * dx + dy * dy < 24 * 24) { fkey(K_OK); return; }
+        if (abs(dx) > abs(dy)) fkey(dx > 0 ? K_RIGHT : K_LEFT); else fkey(dy > 0 ? K_DOWN : K_UP);
+    }
+}
+int rpg_tick(void)
+{
+    ftick++;
+    if (mode == M_FIELD) {
+        if (fmsg_t) fmsg_t--;
+        return 1;
+    }
+    return (ftick & 3) == 0;
+}
+void rpg_render(void) { if (mode == M_WORLD) wrender(); else frender(); }
+int rpg_active(void) { return rpg_on; }
+/* 저장: 기존 저장 파일 뒤에 붙임 */
+int rpg_save_size(void) { return sizeof(R); }
+void *rpg_state(void) { return &R; }
+void rpg_after_load(int where)
+{
+    rpg_load();
+    rpg_on = 1; nstk = 0; waiting = 0; pend_move = -1; cur_dun = 0;
+    (void)where;
+    world_enter();
+}
+
+#ifdef RPGDBG
+/* ---------- 시험용 자동 진행 (하네스 전용) ---------- */
+static u8 avis[120];
+static int a_dun = -1, a_info_gen = -1, a_gen, a_mode;
+static int a_bfs(int tx, int ty)
+{
+    enum { N = 128 };
+    static short px[N * N]; static u8 seen[N * N];
+    int q[N * N], qh = 0, qt = 0, ox = px_ - 6 * (N / 2), oy = py_ - 6 * (N / 2), s0 = (N / 2) * N + N / 2, best = -1, bd = 1 << 30, i;
+    memset(seen, 0, sizeof seen);
+    seen[s0] = 1; px[s0] = -1; q[qt++] = s0;
+    while (qh < qt) {
+        int c = q[qh++], cx = c % N, cy = c / N, wx = ox + cx * 6, wy = oy + cy * 6, d;
+        int dd = (wx - tx) * (wx - tx) + (wy - ty) * (wy - ty);
+        if (dd < bd) { bd = dd; best = c; }
+        if (dd < 36) break;
+        for (d = 0; d < 4; d++) {
+            int nx = cx + (d == 3) - (d == 2), ny = cy + (d == 1) - (d == 0), n;
+            if (nx < 0 || ny < 0 || nx >= N || ny >= N) continue;
+            n = ny * N + nx;
+            if (seen[n] || !walkable(ox + nx * 6, oy + ny * 6)) continue;
+            seen[n] = 1; px[n] = (short)c; q[qt++] = n;
+        }
+    }
+    if (best < 0 || best == s0) return 0;
+    for (i = best; px[i] != s0 && px[i] >= 0; i = px[i]);
+    { int dx = i % N - N / 2, dy = i / N - N / 2; return dy < 0 ? K_UP : dy > 0 ? K_DOWN : dx < 0 ? K_LEFT : K_RIGHT; }
+}
+int rpg_autokey(void)
+{
+    if (!rpg_on) return K_OK;
+    if (mode == M_FIELD) {
+        int i, best = -1, bd = 1 << 30, tx = 0, ty = 0, want_exit = 0, k;
+        if (a_dun != cur_dun) { memset(avis, 0, sizeof avis); a_dun = cur_dun; }
+        for (i = 0; i < nfnode; i++) { int dx = fnode[i].x - px_, dy = fnode[i].y - py_; if (dx * dx + dy * dy < 16 * 16) avis[i] = 1; }
+        if (field_menu) { if (fmsel != 2) return K_DOWN; return K_OK; }
+        if (near_put()) return K_OK;
+        for (i = 0; i < nfput; i++) {           /* 상자 */
+            int id = fput[i].id, d;
+            if (id <= 0 || id >= MAXPUT || R.putgot[id] || (fput[i].kind != 1 && fput[i].kind != 2)) continue;
+            d = abs(fput[i].x - px_) + abs(fput[i].y - py_);
+            if (d < bd) { bd = d; best = i; tx = fput[i].x; ty = fput[i].y; }
+        }
+        if (best < 0) for (i = 1; i < nfnode; i++) if (!avis[i]) {   /* 안 가본 지점 */
+            int d = abs(fnode[i].x - px_) + abs(fnode[i].y - py_);
+            if (d < bd) { bd = d; best = i; tx = fnode[i].x; ty = fnode[i].y; }
+        }
+        if (best < 0) { int hp = 0, mh = 0; for (i = 0; i < S.nparty; i++) { hp += S.mem[S.party[i]].hp; mh += S.mem[S.party[i]].mhp; } if (hp * 10 < mh * 8) best = -2; }
+        if (best == -1) for (i = 0; i < nfput; i++) {  /* 심볼/보스 */
+            int id = fput[i].id;
+            if ((fput[i].kind != 9 && fput[i].kind != 10) || id <= 0 || R.putgot[id]) continue;
+            if ((fput[i].kind == 9 ? dun[cur_dun].sym : dun[cur_dun].boss) <= 0) continue;
+            best = i; tx = fput[i].x; ty = fput[i].y; break;
+        }
+        if (best < 0) { want_exit = 1; a_gen++; tx = fnode[0].x; ty = fnode[0].y; if (at_exit()) return K_OK; }
+        k = a_bfs(tx, ty);
+        if (!k) { if (want_exit) return K_OK; for (i = 0; i < nfnode; i++) if (fnode[i].x == tx && fnode[i].y == ty) avis[i] = 1; for (i = 0; i < nfput; i++) if (fput[i].x == tx && fput[i].y == ty && fput[i].id > 0 && fput[i].id < MAXPUT) R.putgot[fput[i].id] = 1; return 0; }
+        return k;
+    }
+    if (mode == M_WORLD) {
+        int tmp[256], target, i, n;
+        if (wm == WM_TOP) {
+            n = info_list(tmp, 256);
+            target = -1;
+            if (event_list(tmp + 128, 64)) target = 0;
+            else { for (i = 0; i < n && i < 128; i++) if (!fget(3000 + tmp[i])) target = 1; }
+            if (target < 0 && a_info_gen != a_gen) target = 1;
+            if (target < 0) { int c; for (c = 1; c <= 4; c++) if (c != R.cont && cont_open(c) && R.app[c] != 9) target = 3; }
+            if (target < 0) {
+                n = dun_list(tmp, 64);
+                target = 3;
+                for (i = 0; i < n; i++) if (!R.dclear[tmp[i]] && (dun[tmp[i]].boss || dun[tmp[i]].sym)) target = 2;
+            }
+            if (wsel != target) return wsel < target ? K_DOWN : K_UP;
+            fprintf(stderr, "AUTO-WORLD cont%d pick %d\n", R.cont, target);
+            if (target == 1) a_info_gen = a_gen;
+            return K_OK;
+        }
+        if (wm == WM_EVENT) { a_gen++; return nwlist ? K_OK : K_BACK; }
+        if (wm == WM_INFOVIEW) return K_BACK;
+        if (wm == WM_INFO) {
+            for (i = 0; i < nwlist; i++) if (!fget(3000 + wlist[i])) break;
+            if (i == nwlist) return K_BACK;
+            if (wsel != i) return wsel < i ? K_DOWN : K_UP;
+            a_gen++;
+            return K_OK;
+        }
+        if (wm == WM_DUN) {
+            for (i = 0; i < nwlist; i++) if (!R.dclear[wlist[i]] && (dun[wlist[i]].boss || dun[wlist[i]].sym)) break;
+            if (i == nwlist) return K_BACK;
+            if (wsel != i) return wsel < i ? K_DOWN : K_UP;
+            a_gen++;
+            fprintf(stderr, "AUTO-DUN %d\n", wlist[i]);
+            return K_OK;
+        }
+        if (wm == WM_MOVE) {
+            a_gen++; if (!nwlist) return K_BACK;
+            for (i = 0; i < nwlist; i++) if (R.app[wlist[i]] != 9) break;
+            if (i == nwlist) i = 0;
+            if (wsel != i) return wsel < i ? K_DOWN : K_UP;
+            return K_OK;
+        }
+    }
+    return K_OK;
+}
+#endif

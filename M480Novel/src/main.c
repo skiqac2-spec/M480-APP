@@ -228,10 +228,11 @@ void nv_key(int k)
     case M_VN: vn_key(k); break;
     case M_BATTLE: battle_key(k); break;
     case M_LOG: log_key(k); break;
+    case M_WORLD: case M_FIELD: rpg_key(k); break;
     default: ui_key(k); break;
     }
 }
-void nv_keyup(int k) { (void)k; }
+void nv_keyup(int k) { if (mode == M_FIELD) rpg_keyup(k); }
 void nv_tap(int x, int y)
 {
     if (err_tap(x, y)) return;
@@ -240,6 +241,7 @@ void nv_tap(int x, int y)
     case M_VN: vn_tap(x, y); break;
     case M_BATTLE: battle_tap(x, y); break;
     case M_LOG: log_tap(x, y); break;
+    case M_WORLD: case M_FIELD: rpg_tap(x, y); break;
     default: ui_tap(x, y); break;
     }
 }
@@ -251,6 +253,7 @@ int nv_tick(void)
     switch (mode) {
     case M_VN: r |= vn_tick(); break;
     case M_BATTLE: r |= battle_tick(); break;
+    case M_WORLD: case M_FIELD: r |= rpg_tick(); break;
     case M_SELECT: case M_LOG: break;
     default: r |= ui_tick(); break;
     }
@@ -263,6 +266,7 @@ void nv_render(void)
     case M_VN: vn_render(); break;
     case M_BATTLE: battle_render(); break;
     case M_LOG: log_render(); break;
+    case M_WORLD: case M_FIELD: rpg_render(); break;
     default: ui_render(); break;
     }
     if (err_show) {

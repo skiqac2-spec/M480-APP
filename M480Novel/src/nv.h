@@ -141,7 +141,7 @@ int  textw(const wchar_t *s, int fl);
 /* ---------- 데이터 (data.c) ---------- */
 #define MAXSKILL 64
 #define MAXITEM 64
-#define MAXENEMY 96
+#define MAXENEMY 400
 #define MAXMEMBER 16
 #define MAXNODE 24
 #define MAXFLAG 128
@@ -170,6 +170,7 @@ typedef struct {
     int lv0, hp0, sp0, atk0, def0, mag0, spd0;
     int ghp, gsp, gatk, gdef, gmag, gspd;
     int learn_sk[12], learn_lv[12], nlearn;
+    int join_ev;
 } MemberDef;
 
 typedef struct {
@@ -185,7 +186,7 @@ typedef struct {
     wchar_t battle_bg[NAMEMAX], map_bg[NAMEMAX], map_bgm[NAMEMAX];
     wchar_t se_ok[NAMEMAX], se_cur[NAMEMAX], se_cancel[NAMEMAX], se_hit[NAMEMAX], se_dmg[NAMEMAX], se_heal[NAMEMAX], se_magic[NAMEMAX];
     wchar_t party[96], money[16];
-    int chara_h, gold0, title_text, battle_side;
+    int chara_h, gold0, title_text, battle_side, rpg, orig;
 } GameDef;
 
 extern GameDef G;
@@ -236,7 +237,7 @@ const wchar_t *member_name(Member *m, int tf);
 const wchar_t *member_img(Member *m, int tf);
 
 /* ---------- 모드 ---------- */
-enum { M_SELECT = 1, M_TITLE, M_VN, M_MENU, M_BATTLE, M_MAP, M_DUNGEON, M_SHOP, M_INN, M_SAVELOAD, M_CONFIG, M_LOG, M_STATUS, M_ITEMS, M_END };
+enum { M_SELECT = 1, M_TITLE, M_VN, M_MENU, M_BATTLE, M_MAP, M_DUNGEON, M_SHOP, M_INN, M_SAVELOAD, M_CONFIG, M_LOG, M_STATUS, M_ITEMS, M_END, M_WORLD, M_FIELD };
 extern int mode, tickn;
 void set_mode(int m);
 extern int cfg_speed, cfg_auto, cfg_bgm, cfg_se, cfg_voice;
@@ -276,6 +277,21 @@ void log_add(const wchar_t *name, const wchar_t *s);
 void log_render(void);
 void log_key(int k);
 void log_tap(int x, int y);
+
+/* rpg.c (원작 진행 규칙 모드) */
+int  rpg_available(void);
+void rpg_new_game(void);
+void rpg_key(int k);
+void rpg_keyup(int k);
+void rpg_tap(int x, int y);
+int  rpg_tick(void);
+void rpg_render(void);
+int  rpg_active(void);
+void rpg_event_done(void);
+void rpg_battle_done(int won);
+int  rpg_save_size(void);
+void *rpg_state(void);
+void rpg_after_load(int where);
 
 /* battle.c */
 void battle_start(const wchar_t *list, int boss, const wchar_t *bg, int noescape, const wchar_t *bgm);

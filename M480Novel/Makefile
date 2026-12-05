@@ -4,7 +4,7 @@
 #   make prev : Linux 미리보기 도구 (tools/harness.c)
 CE_CC  ?= arm-mingw32ce-gcc
 PC_CC  ?= i686-w64-mingw32-gcc
-CORE   = src/main.c src/util.c src/gfx.c src/audio.c src/data.c src/vn.c src/battle.c src/sprite.c src/ui.c
+CORE   = src/main.c src/util.c src/gfx.c src/audio.c src/data.c src/vn.c src/battle.c src/sprite.c src/rpg.c src/ui.c
 SRC    = $(CORE) src/plat_win.c
 HDR    = src/nv.h src/stb_image.h
 

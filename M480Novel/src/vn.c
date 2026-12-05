@@ -425,6 +425,7 @@ static int exec_line(void)
             return 0;
         }
         if (is_cmd(cmd, L"이동", L"goto") || is_cmd(cmd, L"점프", NULL)) {
+            if (rpg_active() && n > 1 && t[1][0] != '*') { wstate = W_END; rpg_event_done(); return 0; }   /* 원작 진행: 다음 이벤트는 규칙이 정함 */
             if (n > 1) goto_target(t[1]);
             return 1;
         }
@@ -512,6 +513,7 @@ static int exec_line(void)
         if (is_cmd(cmd, L"저장", L"save")) { pc_cur = pc; ui_open_saveload(1, M_VN); wstate = W_OUT; return 0; }
         if (is_cmd(cmd, L"끝", L"end") || is_cmd(cmd, L"엔딩", NULL) || is_cmd(cmd, L"타이틀", NULL)) {
             wstate = W_END;
+            if (rpg_active()) { rpg_event_done(); return 0; }
             if (w_eq(cmd, L"엔딩")) ui_ending(); else ui_title_enter();
             return 0;
         }
@@ -560,6 +562,7 @@ static void run(void)
         }
         if (pc >= nlines) {
             wstate = W_END;
+            if (rpg_active()) { rpg_event_done(); return; }
             if (vn_from_map) ui_open_map();
             else ui_ending();
             return;

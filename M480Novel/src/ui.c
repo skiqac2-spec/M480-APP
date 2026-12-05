@@ -92,12 +92,14 @@ int save_slot(int s)
     sd.magic = SMAGIC; sd.ver = 1; sd.used = 1;
     sd.where = ret_mode == M_MAP ? 1 : ret_mode == M_DUNGEON ? 2 : 0;
     if (s == 0) sd.where = mode == M_MAP ? 1 : mode == M_DUNGEON ? 2 : sd.where;
+    if (rpg_active()) sd.where = 3;
     sd.node = cur_node; sd.step = dun_step;
     sd.st = S;
     vn_save_state(&sd.vn);
     if (sd.where && cur_node >= 0) place = nodes[cur_node].name;
     else place = sd.vn.bg;
     if (sd.where == 1) place = L"지도";
+    if (sd.where == 3) place = L"월드";
     if (sd.where == 2 && cur_node >= 0) place = nodes[cur_node].name;
     if (lead) w_fmt(sd.info, 64, L"%s Lv%d  %d%s  %s", mdefs[lead->def].name, lead->lv, S.gold, G.money, place);
     else w_fmt(sd.info, 64, L"%s", place);
@@ -105,6 +107,7 @@ int save_slot(int s)
     f = plat_fcreate(p);
     if (!f) return 0;
     plat_fwrite(f, &sd, sizeof(sd));
+    if (sd.where == 3) plat_fwrite(f, rpg_state(), rpg_save_size());
     plat_fclose(f);
     return 1;
 }
@@ -122,6 +125,16 @@ int load_slot(int s)
 {
     if (!read_slot(s, &sd)) return 0;
     S = sd.st;
+    if (sd.where == 3) {
+        wchar_t p[260];
+        void *f;
+        slot_path(s, p);
+        f = plat_fopen(p);
+        if (f) { plat_fseek(f, sizeof(sd)); plat_fread(f, rpg_state(), rpg_save_size()); plat_fclose(f); }
+        vn_reset();
+        rpg_after_load(3);
+        return 1;
+    }
     cur_node = sd.node; dun_step = sd.step; dun_battle = 0;
     if (sd.where == 1) { vn_reset(); ui_open_map(); }
     else if (sd.where == 2 && cur_node >= 0) { vn_reset(); play_bgm_name(nodes[cur_node].bgm[0] ? nodes[cur_node].bgm : G.map_bgm); set_mode(M_DUNGEON); sel = 0; }
@@ -174,6 +187,7 @@ static void new_game(void)
     vn_reset();
     cur_node = -1;
     vn_from_map = 0;
+    if (G.rpg && rpg_available()) { rpg_new_game(); return; }
     vn_start(G.start, NULL);
 }
 static void title_do(int i)

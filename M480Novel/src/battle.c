@@ -1,3 +1,4 @@
+#include <stdio.h>
 /* 드래곤퀘스트풍 1인칭 커맨드 전투 */
 #include "nv.h"
 #include <stdlib.h>
@@ -234,12 +235,14 @@ static void layout_side(void)
     }
 }
 
+int battle_force_tf;
 void battle_start(const wchar_t *list, int isboss, const wchar_t *bg, int noescape, const wchar_t *bgm)
 {
     wchar_t l[200], *p[MAXE];
     int n, i, j;
     memset(en, 0, sizeof(en));
     memset(bp, 0, sizeof(bp));
+    if (battle_force_tf) { bp[0].tf = 1; battle_force_tf = 0; }
     nen = 0;
     w_cpy(l, list, 200);
     for (i = 0; l[i]; i++) if (l[i] == '+') l[i] = ',';
@@ -287,6 +290,9 @@ static void hit_enemy(int j, int dmg, const wchar_t *se)
 {
     if (!en[j].alive) return;
     if (dmg < 0) dmg = 0;
+#ifdef RPGDBG
+    fprintf(stderr, "  E%d <- %d\n", j, dmg);
+#endif
     en[j].hp -= dmg;
     pending_val = dmg > 0 ? dmg : -1;
     if (dmg > 0) sayf(EV_BLINK, j, se, L"%s에게 %d의 피해!", en[j].name, dmg);
@@ -297,6 +303,9 @@ static void hit_party(int i, int dmg, const wchar_t *se)
 {
     Member *m = pm(i);
     if (m->hp <= 0) return;
+#ifdef RPGDBG
+    { extern char *getenv(const char *); if (getenv("NVGOD")) dmg = 0; fprintf(stderr, "  P%d <- %d\n", i, dmg); }
+#endif
     if (bp[i].defend) dmg /= 2;
     if (dmg < 0) dmg = 0;
     m->hp -= dmg;
@@ -328,6 +337,7 @@ static void use_effect(int who, Skill *s, int tgt, int isitem)
             if (s->magic || isitem) flash_col = s->color, flashall = 3;
             for (i = lo; i <= hi; i++) if (en[i].alive) {
                 int d = s->magic || isitem ? var(pw + mag * pw / 40) - e_def(i) / 8 : var(atk * pw / 100) / 2 - e_def(i) / 4;
+                if (G.orig) d = s->magic ? var(mag * 4 * pw / 100) - e_def(i) / 2 : var(atk * 4 * pw / 100) - e_def(i);
                 if (d < 1) d = rnd(2) + (s->magic ? 1 : 0);
                 hit_enemy(i, d, se);
             }
@@ -336,6 +346,7 @@ static void use_effect(int who, Skill *s, int tgt, int isitem)
             if (s->magic) flash_col = s->color, flashall = 3;
             for (i = lo; i <= hi; i++) if (p_alive(i)) {
                 int d = s->magic ? var(pw + mag * pw / 40) - p_def(i) / 8 : var(atk * pw / 100) / 2 - p_def(i) / 4;
+                if (G.orig) d = s->magic ? var(mag * 2 * pw / 100) - p_def(i) / 2 : var(atk * 2 * pw / 100) - p_def(i);
                 if (d < 1) d = rnd(2);
                 hit_party(i, d, se_path(G.se_dmg));
             }
@@ -417,13 +428,13 @@ static void do_act(Act *a)
             pending_val = 10 + t;
             sayf(EV_PACT, i, NULL, L"%s의 공격!", p_name(i));
             if (rnd(24) == 0) {
-                int d = var(p_atk(i));
+                int d = G.orig ? var(p_atk(i) * 6) : var(p_atk(i));
                 sayf(EV_FLASH_ALL, 0, NULL, L"회심의 일격!");
                 hit_enemy(t, d, se_path(G.se_hit));
             } else if (rnd(32) == 0) {
                 sayf(0, 0, NULL, L"%s은(는) 재빨리 피했다!", en[t].name);
             } else {
-                int d = var(p_atk(i)) / 2 - e_def(t) / 4;
+                int d = G.orig ? var(p_atk(i) * 4) - e_def(t) : var(p_atk(i)) / 2 - e_def(t) / 4;
                 if (d < 1) d = rnd(2);
                 hit_enemy(t, d, se_path(G.se_hit));
             }
@@ -469,10 +480,10 @@ static void do_act(Act *a)
             sayf(EV_EACT, j, NULL, L"%s의 공격!", en[j].name);
             if (rnd(32) == 0) {
                 sayf(EV_SHAKE, 0, NULL, L"통한의 일격!");
-                hit_party(t, var(e_atk(j)), se_path(G.se_dmg));
+                hit_party(t, G.orig ? var(e_atk(j) * 3) : var(e_atk(j)), se_path(G.se_dmg));
             } else if (rnd(28) == 0) sayf(0, 0, NULL, L"%s은(는) 재빨리 피했다!", p_name(t));
             else {
-                int d = var(e_atk(j)) / 2 - p_def(t) / 4;
+                int d = G.orig ? var(e_atk(j) * 2) - p_def(t) : var(e_atk(j)) / 2 - p_def(t) / 4;
                 if (d < 1) d = rnd(2);
                 hit_party(t, d, se_path(G.se_dmg));
             }
@@ -564,7 +575,8 @@ static void finish(void)
     int i;
     for (i = 0; i < S.nparty; i++) bp[i].tf = 0;
     play_bgm_name(prev_bgm[0] ? prev_bgm : NULL);
-    if (in_dungeon()) dungeon_battle_done(won || endstate == 3);
+    if (rpg_active()) rpg_battle_done(won || endstate == 3);
+    else if (in_dungeon()) dungeon_battle_done(won || endstate == 3);
     else vn_battle_result(won);
 }
 

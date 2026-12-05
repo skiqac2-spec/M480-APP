@@ -71,6 +71,8 @@ static void cb_game(const wchar_t *sec, const wchar_t *k, wchar_t *v, int line, 
     else if (K(k, L"승리음악", NULL)) w_cpy(G.bgm_win, v, NAMEMAX);
     else if (K(k, L"패배음악", NULL)) w_cpy(G.bgm_lose, v, NAMEMAX);
     else if (K(k, L"전투배경", NULL)) w_cpy(G.battle_bg, v, NAMEMAX);
+    else if (K(k, L"진행방식", NULL)) G.rpg = w_eq(v, L"원작");
+    else if (K(k, L"전투계산", NULL)) G.orig = w_eq(v, L"원작");
     else if (K(k, L"전투방식", L"전투화면")) G.battle_side = w_eq(v, L"옆") || w_eq(v, L"사이드") || w_ieq(v, L"side");
     else if (K(k, L"지도배경", NULL)) w_cpy(G.map_bg, v, NAMEMAX);
     else if (K(k, L"지도음악", NULL)) w_cpy(G.map_bgm, v, NAMEMAX);
@@ -220,6 +222,7 @@ static void cb_party(const wchar_t *sec, const wchar_t *k, wchar_t *v, int line,
     else if (K(k, L"기술", NULL)) w_cpy(md_sk[nmdefs - 1], v, 160);
     else if (K(k, L"변신이름", NULL)) w_cpy(m->tf_name, v, NAMEMAX);
     else if (K(k, L"변신그림", NULL)) w_cpy(m->tf_img, v, NAMEMAX);
+    else if (K(k, L"합류이벤트", NULL)) m->join_ev = w_atoi(v);
     else if (K(k, L"변신배율", NULL)) m->tf_rate = w_atoi(v);
     else err_add(L"%s %d번째 줄: 모르는 항목 '%s'", f, line, k);
 }
