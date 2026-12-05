@@ -106,7 +106,7 @@ static void cfg_load(void)
 static void load_game(int i)
 {
     snd_stop_all();
-    img_cache_clear();
+    img_cache_clear(); ui_skin_reset();
     w_cpy(game_dir, gdir[i], 260);
     {   /* 지난 오류 기록 지우기 */
         wchar_t p[300];

@@ -15,7 +15,7 @@ void ui_msg_clear(void) { msgt = 0; }
 /* ---------- 공용: 목록 창 ---------- */
 static void menu_box(int x, int y, int w, const wchar_t **it, int n, int s, const wchar_t *title)
 {
-    int i, top = title ? 20 : 6, h = top + n * 20 + 6;
+    int i, top = title ? 20 : 6, h = top + n * 20 + 6 + (ui_skin() ? 8 : 0);
     win(x, y, w, h);
     if (title) text(x + w / 2, y + 4, title, C_YEL, T_CENTER | T_SHADOW);
     for (i = 0; i < n; i++) {
@@ -32,9 +32,34 @@ static int menu_hit(int x, int y, int w, int n, int title, int tx, int ty)
     if (ty < y + top || i < 0 || i >= n) return -1;
     return i;
 }
+/* 원작 메뉴 바탕 (금속판 + 보라 십자) */
+static void menu_bg(void)
+{
+    Img *b = ui_img(L"menu_bg"), *f = ui_img(L"menu_fx");
+    if (b) { img_draw(b, 0, 0, 1, 256); if (f) img_draw(f, 0, 0, 0, 120); blend(0, 0, GW, GH, RGB565(6, 8, 20), 120); }
+    else { int j; for (j = 0; j < GH; j++) fill(0, j, GW, 1, RGB565(12 + j / 10, 14 + j / 12, 40 + j / 5)); }
+}
+/* 아군 얼굴판 (원작 HP 판) */
+static void plate(Member *m, int x, int y, int hl)
+{
+    wchar_t nm[40];
+    Img *pl;
+    int bw = 45, f;
+    w_cpy(nm, L"plate_", 40); w_cat(nm, member_name(m, 0), 40);
+    pl = ui_img(nm);
+    if (pl) img_draw(pl, x, y, m->hp <= 0 ? 2 : 0, 256);
+    else { pl = ui_img(L"plate_빈칸"); if (pl) img_draw(pl, x, y, 0, 256); else win(x, y, 99, 48); text(x + 8, y + 6, member_name(m, 0), C_WHITE, T_SHADOW); }
+    f = m->mhp > 0 ? m->hp * bw / m->mhp : 0;
+    if (f < 0) f = 0;
+    fill(x + 51, y + 25, f, 4, m->hp * 4 < m->mhp ? RGB565(255, 90, 60) : RGB565(80, 230, 140)); fill(x + 51, y + 25, f, 1, C_WHITE);
+    f = m->msp > 0 ? m->sp * bw / m->msp : 0;
+    fill(x + 51, y + 41, bw, 2, RGB565(20, 20, 40)); fill(x + 51, y + 41, f, 2, RGB565(90, 160, 255));
+    if (hl) box(x, y, 99, 48, RGB565(120, 230, 255));
+}
 static void gradient(void)
 {
     int j;
+    if (ui_skin()) { menu_bg(); return; }
     for (j = 0; j < GH; j++) fill(0, j, GW, 1, RGB565(12 + j / 10, 14 + j / 12, 40 + j / 5));
 }
 
@@ -703,7 +728,31 @@ void ui_render(void)
 {
     switch (mode) {
     case M_TITLE: title_render(); break;
-    case M_MENU: {
+    case M_MENU: if (ui_skin()) {
+        int i;
+        menu_bg();
+        ui_tab(6, 5, L"메인 메뉴");
+        { Img *ln = ui_img(L"line_a"); if (ln) img_draw(ln, 86, 12, 0, 220); }
+        menu_box(6, 28, 108, mmenu, NMM, sel, NULL);
+        ui_tab(122, 28, L"파티");
+        for (i = 0; i < S.nparty && i < 4; i++) {
+            Member *m = &S.mem[S.party[i]];
+            wchar_t t[32];
+            int y = 50 + i * 52;
+            plate(m, 122, y, 0);
+            w_fmt(t, 32, L"Lv %d", m->lv); text(GW - 6, y + 2, t, C_YEL, T_RIGHT | T_SHADOW);
+            w_fmt(t, 32, L"%d", m->hp); text(GW - 6, y + 17, t, C_WHITE, T_RIGHT | T_SHADOW);
+            w_fmt(t, 32, L"/%d", m->mhp); text(GW - 6, y + 31, t, C_GRAY, T_RIGHT | T_SHADOW);
+        }
+        {
+            wchar_t t[32];
+            win(6, GH - 34, GW - 12, 28);
+            w_fmt(t, 32, L"%d %s", S.gold, G.money);
+            text(GW - 16, GH - 27, t, C_YEL, T_RIGHT | T_SHADOW);
+            text(16, GH - 27, G.title, C_WHITE, T_SHADOW);
+        }
+        break;
+    } else {
         draw_under(ret_mode);
         blend(0, 0, GW, GH, C_BLACK, 90);
         menu_box(GW - 136, 8, 128, mmenu, NMM, sel, L"메뉴");

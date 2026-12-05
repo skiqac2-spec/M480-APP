@@ -58,16 +58,66 @@ void box(int x, int y, int w, int h, u16 c)
     fill(x, y, w, 1, c); fill(x, y + h - 1, w, 1, c);
     fill(x, y, 1, h, c); fill(x + w - 1, y, 1, h, c);
 }
+/* ---------- UI 스킨: games\게임\ui (또는 games\_공통\ui) 의 그림으로 창·선택막대 그리기 ---------- */
+static int skin_state;          /* 0 모름, 1 있음, -1 없음 */
+void ui_skin_reset(void) { skin_state = 0; }
+Img *ui_img(const wchar_t *name) { return img_get(L"ui", name, FIT_NONE, 0, 0); }
+int ui_skin(void)
+{
+    if (!skin_state) skin_state = ui_img(L"win") ? 1 : -1;
+    return skin_state > 0;
+}
+/* 그림을 (x,y,w,h) 로 늘려 그리기, 가장자리 c 픽셀은 늘리지 않음 (9칸) */
+void img_draw_9(Img *im, int x, int y, int w, int h, int c, int alpha)
+{
+    static short mx[1024];
+    int i, j, i0, i1;
+    if (!im || w <= 0 || h <= 0) return;
+    i0 = x < 0 ? -x : 0; i1 = x + w > GW ? GW - x : w; if (i1 > 1024) i1 = 1024;
+    for (i = i0; i < i1; i++) {           /* 가로 대응표는 한 번만 (나눗셈 줄이기) */
+        int sx = i < c ? i : i >= w - c ? im->w - (w - i) : c + (i - c) * (im->w - 2 * c) / (w - 2 * c > 0 ? w - 2 * c : 1);
+        if (sx < 0) sx = 0; if (sx >= im->w) sx = im->w - 1;
+        mx[i] = (short)sx;
+    }
+    for (j = 0; j < h; j++) {
+        int yy = y + j, sy;
+        const u16 *sp; const u8 *sa;
+        u16 *d;
+        if (yy < 0 || yy >= GH) continue;
+        sy = j < c ? j : j >= h - c ? im->h - (h - j) : c + (j - c) * (im->h - 2 * c) / (h - 2 * c > 0 ? h - 2 * c : 1);
+        if (sy < 0) sy = 0; if (sy >= im->h) sy = im->h - 1;
+        sp = im->px + sy * im->w; sa = im->a ? im->a + sy * im->w : NULL;
+        d = FB + yy * GW + x;
+        for (i = i0; i < i1; i++) {
+            int k = mx[i];
+            u32 av = sa ? sa[k] : 255;
+            if (alpha < 256) av = av * (u32)alpha >> 8;
+            if (!av) continue;
+            if (av >= 250) d[i] = sp[k];
+            else d[i] = bl(d[i], sp[k], (av + 4) >> 3);
+        }
+    }
+}
+/* 원작풍 제목 탭 */
+void ui_tab(int x, int y, const wchar_t *t)
+{
+    Img *tb = ui_skin() ? ui_img(L"tab") : NULL;
+    int w = textw(t, 0) + 18;
+    if (tb) img_draw_9(tb, x, y, w, 18, 8, 256);
+    else blend(x, y, w, 16, C_BLACK, 180);
+    text(x + 7, y + 2, t, C_WHITE, T_SHADOW);
+}
 /* 드래곤퀘스트풍 창: 반투명 바탕 + 둥근 흰 테두리 */
 void win(int x, int y, int w, int h)
 {
+    if (ui_skin()) { img_draw_9(ui_img(L"win"), x, y, w, h, 12, 256); return; }
     blend(x + 1, y + 1, w - 2, h - 2, ui_win, ui_win_alpha);
     fill(x + 3, y, w - 6, 2, ui_frame); fill(x + 3, y + h - 2, w - 6, 2, ui_frame);
     fill(x, y + 3, 2, h - 6, ui_frame); fill(x + w - 2, y + 3, 2, h - 6, ui_frame);
     fill(x + 1, y + 1, 2, 2, ui_frame); fill(x + w - 3, y + 1, 2, 2, ui_frame);
     fill(x + 1, y + h - 3, 2, 2, ui_frame); fill(x + w - 3, y + h - 3, 2, 2, ui_frame);
 }
-void win_sel(int x, int y, int w, int h) { blend(x, y, w, h, ui_hi, 110); }
+void win_sel(int x, int y, int w, int h) { if (ui_skin()) { img_draw_9(ui_img(L"sel"), x, y, w, h, 6, 230); return; } blend(x, y, w, h, ui_hi, 110); }
 void bar(int x, int y, int w, int h, int v, int mx, u16 c)
 {
     int f = mx > 0 ? v * (w - 2) / mx : 0;
@@ -79,6 +129,7 @@ void bar(int x, int y, int w, int h, int v, int mx, u16 c)
 void cursor(int x, int y, u16 c)
 {
     int i;
+    if (ui_skin() && ui_img(L"cur")) { img_draw(ui_img(L"cur"), x - 1, y - 1, 0, 256); return; }
     for (i = 0; i < 5; i++) fill(x + i, y + i, 1, 11 - i * 2, c);
 }
 

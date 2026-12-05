@@ -962,8 +962,8 @@ static void draw_status(void)
 }
 static void draw_list(void)
 {
-    int i, y = bot_y();
-    win(4, y, GW - 8, GH - y - 4);
+    int i, y = ui_skin() ? GH - 50 - 106 : bot_y();
+    win(4, y, GW - 8, ui_skin() ? 102 : GH - y - 4);
     text(12, y + 4, phase == P_SKILL ? L"기술" : L"도구", C_YEL, T_SHADOW);
     {
         wchar_t t[48];
@@ -1017,6 +1017,107 @@ static void side_status(int x, int y, int w, int h)
         bar(x + 10 + (w - 16) * 2 / 3, ry + 14, (w - 16) / 3 - 2, 3, m->sp, m->msp ? m->msp : 1, C_BLUE);
     }
 }
+
+/* ---------- 원작풍 전투 UI (games\_공통\ui 그림이 있을 때) ---------- */
+#define PLATE_W 99
+#define PLATE_H 48
+static int sk_plate_y(void) { return GH - PLATE_H - 1; }
+/* 원작 숫자 글꼴 (num0 흰색, num1 분홍) */
+static void sk_num(int x, int y, int v, int sheet, int center, int alpha)
+{
+    Img *n = ui_img(sheet ? L"num1" : L"num0");
+    wchar_t t[12];
+    int i, len, cw = 13, w;
+    if (!n) return;
+    w_fmt(t, 12, L"%d", v);
+    len = (int)wcslen(t); w = len * cw + 4;
+    if (center) x -= w / 2;
+    for (i = 0; i < len; i++) {
+        int d = t[i] - '0';
+        if (d < 0 || d > 9) continue;
+        img_draw_sub(n, d * 18, 0, 18, 19, x + i * cw - 2, y, alpha, 0, 0, 0);
+    }
+}
+static void sk_party(void)
+{
+    int i, n = S.nparty < 4 ? S.nparty : 4, y0 = sk_plate_y();
+    int step = n <= 3 ? 106 : (GW - 4 - PLATE_W) / 3, act = -1;
+    if (phase == P_CMD || phase == P_SKILL || phase == P_ITEM || phase == P_TE) act = actor;
+    if (phase == P_TA) act = tsel;
+    for (i = 0; i <= n; i++) {
+        int p = i < n ? i : act, x, y;
+        Member *m;
+        wchar_t nm[32], t[24];
+        Img *pl;
+        if (p < 0 || p >= n || (i < n && p == act)) continue;    /* 고른 사람은 맨 위에 */
+        m = pm(p);
+        x = 2 + p * step; y = y0 - (p == act ? 4 : 0);
+        w_cpy(nm, L"plate_", 32); w_cat(nm, member_name(m, pa[p].tf), 32);
+        pl = ui_img(nm);
+        if (!pl) pl = ui_img(L"plate_빈칸");
+        if (pl) img_draw(pl, x, y, m->hp <= 0 ? 2 : 0, 256); else win(x, y, PLATE_W, PLATE_H);
+        if (!ui_img(nm)) text(x + 6, y + 4, member_name(m, pa[p].tf), C_WHITE, T_SHADOW);
+        /* HP 막대 (판의 빈 홈) */
+        {
+            int bw = 45, f = m->mhp > 0 ? m->hp * bw / m->mhp : 0;
+            u16 c = m->hp * 4 < m->mhp ? RGB565(255, 90, 60) : m->hp * 2 < m->mhp ? RGB565(255, 200, 60) : RGB565(80, 230, 140);
+            if (f < 0) f = 0;
+            fill(x + 51, y + 25, f, 4, c);
+            fill(x + 51, y + 25, f, 1, C_WHITE);
+            /* SP */
+            f = m->msp > 0 ? m->sp * bw / m->msp : 0;
+            fill(x + 51, y + 41, bw, 2, RGB565(20, 20, 40));
+            fill(x + 51, y + 41, f, 2, RGB565(90, 160, 255));
+        }
+        sk_num(x + 96 - 13 * (m->hp >= 1000 ? 4 : m->hp >= 100 ? 3 : m->hp >= 10 ? 2 : 1), y + 29, m->hp, m->hp * 4 < m->mhp, 0, 256);
+        if (pa[p].tf) text(x + 4, y + 2, L"★", C_YEL, T_SHADOW);
+        if (bp[p].flash & 1) blend(x, y, PLATE_W, PLATE_H, C_WHITE, 90);
+        if (p == act) { box(x, y, PLATE_W, PLATE_H, ((tickn >> 2) & 1) ? RGB565(120, 230, 255) : RGB565(60, 130, 220)); }
+        (void)t;
+    }
+}
+/* 명령: 원작 버튼(○△□×) 알약 + 글자, 한 줄 */
+static void sk_cmd(void)
+{
+    static const int btn[5] = { 0, 1, 3, 2, -1 };       /* 공격○ 기술△ 도구□ 방어× 도망 */
+    int i, y = sk_plate_y() - 26, cw = 63;
+    win(1, y - 3, GW - 2, 25);
+    for (i = 0; i < 5; i++) {
+        int x = 3 + i * cw, dis = (i == 4 && noesc);
+        Img *b = btn[i] >= 0 ? ui_img(btn[i] == 0 ? L"btn0" : btn[i] == 1 ? L"btn1" : btn[i] == 2 ? L"btn2" : L"btn3") : NULL;
+        if (i == csel && phase == P_CMD) win_sel(x, y, cw - 2, 19);
+        if (b) img_draw_sub(b, btn[i] == 3 ? b->w - 19 : 0, 0, 19, b->h, x + 1, y + (19 - b->h) / 2, dis ? 120 : 256, 0, 0, 0);
+        text(x + 22, y + 2, cmds[i], dis ? C_GRAY : (i == csel && phase == P_CMD) ? C_WHITE : RGB565(190, 205, 235), T_SHADOW);
+    }
+}
+/* 적 HP 막대 (고르는 중인 적) */
+static void sk_ehp(int j)
+{
+    Img *e = ui_img(L"ehp");
+    int x = 4, y = 26, f;
+    if (j < 0 || j >= nen || !en[j].alive) return;
+    if (e) img_draw(e, x, y, 0, 256); else win(x, y, 244, 26);
+    textn(x + 36, y - 1, en[j].name, 12, C_WHITE, T_SHADOW);
+    f = en[j].mhp > 0 ? en[j].hp * 185 / en[j].mhp : 0;
+    if (f < 0) f = 0;
+    fill(x + 43, y + 14, f, 3, RGB565(240, 80, 110));
+    fill(x + 43, y + 14, f, 1, RGB565(255, 200, 220));
+}
+static void sk_ui(void)
+{
+    int y = sk_plate_y();
+    if ((phase == P_MSG || phase == P_EXEC || phase == P_END) && nmwin) {
+        int i, nl = endstate ? nmwin : 1, st = nmwin - nl;
+        win(4, 3, GW - 8, 8 + nl * 18);
+        for (i = 0; i < nl; i++) text(GW / 2, 7 + i * 18, mwin[st + i], C_WHITE, T_MID | T_SHADOW | T_CENTER);
+    }
+    if (phase == P_TE) sk_ehp(tsel);
+    if (phase == P_TA) ui_tab(4, 26, L"누구에게?");
+    if (phase == P_CMD) ui_tab(4, y - 46, p_name(actor));
+    if (phase == P_CMD || phase == P_TE || phase == P_TA) sk_cmd();
+    if (phase == P_SKILL || phase == P_ITEM) draw_list();
+    sk_party();
+}
 static void battle_render_side(void)
 {
     int i, k, y = bot_y(), sx = shake ? ((shake & 1) ? 3 : -3) : 0;
@@ -1042,9 +1143,11 @@ static void battle_render_side(void)
             else if (a->im) {
                 img_draw_sub(a->im, 0, 0, a->im->w, a->im->h, a->fx + a->dx + sx - a->im->w / 2, a->fy - a->im->h, al, 0, fl, 0);
             } else { fill(a->fx - 20 + a->dx, a->fy - 40, 40, 40, C_DGRAY); }
-            if (phase == P_TE && tsel == j && e->alive && ((tickn >> 2) & 1)) {
+            if (phase == P_TE && tsel == j && e->alive) {
                 int cx = a->fx + a->dx, ty = a->fy - e->h - 12, q;
-                for (q = 0; q < 7; q++) fill(cx - 7 + q, ty + q, 15 - q * 2, 1, C_YEL);
+                Img *tg = ui_skin() ? ui_img(L"target") : NULL;
+                if (tg) img_draw(tg, cx - tg->w / 2, a->fy - e->h / 2 - tg->h / 2, 0, ((tickn >> 1) & 3) == 0 ? 160 : 256);
+                else if ((tickn >> 2) & 1) for (q = 0; q < 7; q++) fill(cx - 7 + q, ty + q, 15 - q * 2, 1, C_YEL);
             }
         } else {
             int p = ord[k];
@@ -1066,9 +1169,13 @@ static void battle_render_side(void)
         else if (v >= 200000) w_fmt(t, 16, L"%d", v - 200000);
         else if (v >= 100000) w_fmt(t, 16, L"%d", v - 100000);
         else w_fmt(t, 16, L"%d", v);
-        draw_num(pops[i].x, py, t, pops[i].col);
+        if (ui_skin() && v != -1 && (pops[i].col == C_WHITE || pops[i].col == C_ORANGE) && v < 100000)
+            sk_num(pops[i].x, py - 8, v, pops[i].col == C_ORANGE, 1, 256);
+        else if (ui_skin() && v == -1 && ui_img(L"w_miss")) { Img *mi = ui_img(L"w_miss"); img_draw(mi, pops[i].x - mi->w / 2, py - 6, 0, 256); }
+        else draw_num(pops[i].x, py, t, pops[i].col);
     }
     if (flashall) blend(0, 0, GW, GH, flash_col ? flash_col : C_WHITE, flashall * 40);
+    if (ui_skin()) { sk_ui(); return; }
     /* 위 메시지 */
     if ((phase == P_MSG || phase == P_EXEC || phase == P_END) && nmwin) {
         int nl = endstate ? nmwin : 1, st = nmwin - nl;

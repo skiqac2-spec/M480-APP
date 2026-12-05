@@ -233,7 +233,7 @@ static void path_in(wchar_t *out, const wchar_t *base, const wchar_t *sub, const
 /* 게임 폴더에 없는 그림·소리는 games\_공통\ 에서 찾는다 (시리즈끼리 리소스 같이 쓰기) */
 void path_of(wchar_t *out, const wchar_t *sub, const wchar_t *name, const wchar_t *ext)
 {
-    static const wchar_t *shared[] = { L"sprite", L"bg", L"bgm", L"se", L"chara", L"voice", L"enemy", NULL };
+    static const wchar_t *shared[] = { L"sprite", L"bg", L"bgm", L"se", L"chara", L"voice", L"enemy", L"ui", NULL };
     wchar_t com[260], top[48];
     u32 sz, mt;
     int i, n;

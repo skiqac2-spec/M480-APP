@@ -525,17 +525,36 @@ static void wrender(void)
     Img *b = img_get(L"bg", cont_bg(R.cont), FIT_COVER, GW, GH);
     wchar_t t[64];
     if (b) img_draw(b, 0, 0, 1, 256); else fill(0, 0, GW, GH, RGB565(20, 10, 40));
-    win(4, 4, GW - 8, 26);
-    text(GW / 2, 8, cont_name(R.cont), ui_name, T_CENTER | T_MID | T_SHADOW);
-    if (S.nparty) { w_fmt(t, 64, L"%d%s", S.gold, G.money); text(GW - 12, 10, t, C_YEL, T_RIGHT | T_SHADOW); }
+    {
+        wchar_t cn[8]; Img *bn;
+        w_cpy(cn, L"cont0", 8); cn[4] = (wchar_t)('0' + (R.cont >= 1 && R.cont <= 4 ? R.cont : 1));
+        bn = ui_skin() ? ui_img(cn) : NULL;
+        if (bn) {                                   /* 원작 대륙 이름판 */
+            img_draw(bn, (GW - bn->w) / 2, 2, 0, 256);
+            blend((GW - bn->w) / 2 + 4, 24, 150, 14, C_BLACK, 0);
+            text((GW - bn->w) / 2 + 12, 6, cont_name(R.cont), C_WHITE, T_BIG | T_SHADOW);
+            if (S.nparty) { w_fmt(t, 64, L"%d%s", S.gold, G.money); text(GW - 16, 22, t, C_YEL, T_RIGHT | T_SHADOW); }
+        } else {
+            win(4, 4, GW - 8, 26);
+            text(GW / 2, 8, cont_name(R.cont), ui_name, T_CENTER | T_MID | T_SHADOW);
+            if (S.nparty) { w_fmt(t, 64, L"%d%s", S.gold, G.money); text(GW - 12, 10, t, C_YEL, T_RIGHT | T_SHADOW); }
+        }
+    }
     if (wm == WM_TOP) {
         int ne = 0, ni = 0, k;
         int tmp[64];
         ne = event_list(tmp, 64);
         for (k = 0; k < R.ninfo; k++) if (!fget(3000 + R.info[k])) ni++;
-        win(8, 40, 132, NWTOP * 20 + 12);
+        if (ui_skin()) ui_tab(8, 44, L"월드 메뉴");
+        win(8, ui_skin() ? 64 : 40, 132, NWTOP * 20 + 16);
+        if (ui_skin()) for (i = 0; i < S.nparty && i < 4; i++) {     /* 오른쪽: 파티 얼굴판 */
+            Member *m = &S.mem[S.party[i]]; wchar_t nm[40]; Img *pl;
+            w_cpy(nm, L"plate_", 40); w_cat(nm, member_name(m, 0), 40);
+            pl = ui_img(nm);
+            if (pl) { img_draw(pl, GW - 104, 64 + i * 52, 0, 256); w_fmt(t, 64, L"Lv%d", m->lv); text(GW - 8, 64 + i * 52 + 30, t, C_YEL, T_RIGHT | T_SHADOW); }
+        }
         for (i = 0; i < NWTOP; i++) {
-            y = 48 + i * 20;
+            y = (ui_skin() ? 72 : 48) + i * 20;
             if (i == wsel) { win_sel(12, y - 2, 124, 19); cursor(14, y + 2, C_WHITE); }
             text(28, y, wtop_items[i], C_WHITE, T_MID | T_SHADOW);
             if (i == 0 && ne) { w_fmt(t, 64, L"%d", ne); text(132, y + 2, t, C_YEL, T_RIGHT | T_SHADOW); }
