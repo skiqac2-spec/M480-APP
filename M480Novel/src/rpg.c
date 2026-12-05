@@ -179,6 +179,14 @@ static int idle_post;
 static int arrived;          /* 대륙에 막 도착함 (1001 규칙) */
 static wchar_t wtoast[48]; static int wtoast_t;
 static int fiso, iso_w, iso_h, ia, ib, ic, idd, ie, iff;   /* 쿼터뷰 지도 변환 */
+static int iey_x, iey_y;                 /* 높이 1 이 쿼터뷰 그림에서 움직이는 양 (x4096) */
+/* 높이 지도 (반 해상도, 0=못 감, 128=기준 바닥) 와 점프 */
+static u8 *fhg; static int fhg_w, fhg_h;
+static int az, ajv, air, camz;           /* camz: 화면이 따라가는 높이(점프 중엔 천천히) */                 /* 주인공 높이(단위x16), 위아래 속도, 공중 */
+#define STEPH 4                          /* 그냥 걸어서 넘는 높이 */
+#define JUMPH 13                         /* 점프로 올라서는 높이 */
+#define GRAV 20
+#define JUMPV 92
 static int sym_put;          /* 싸우는 중인 심볼/보스 지점 */
 
 static int cond(int t, int v)
@@ -632,7 +640,7 @@ static void load_field(int d)
 {
     wchar_t nm[24], *txt, *p, *l;
     Img *m;
-    nfnode = nfput = 0; fiso = 0;
+    nfnode = nfput = 0; fiso = 0; iey_x = iey_y = 0;
     w_cpy(nm, L"map\\", 24); dpad(nm + 4, d, L".txt");
     txt = load_rpg(nm);
     if (txt) {
@@ -643,12 +651,30 @@ static void load_field(int d)
             wchar_t *f[10];
             int n = w_split(l, ' ', f, 10);
             if (l[0] == 'N' && n >= 4 && nfnode < 120) { fnode[nfnode].id = w_atoi(f[1]); fnode[nfnode].x = w_atoi(f[2]); fnode[nfnode].y = w_atoi(f[3]); nfnode++; }
+            if (l[0] == 'Y' && n >= 3) { iey_x = w_atoi(f[1]); iey_y = w_atoi(f[2]); }
             if (l[0] == 'I' && n >= 9) { fiso = 1; iso_w = w_atoi(f[1]); iso_h = w_atoi(f[2]); ia = w_atoi(f[3]); ib = w_atoi(f[4]); ic = w_atoi(f[5]); idd = w_atoi(f[6]); ie = w_atoi(f[7]); iff = w_atoi(f[8]); }
             if (l[0] == 'P' && n >= 5 && nfput < 40) { fput[nfput].id = w_atoi(f[1]); fput[nfput].kind = w_atoi(f[2]); fput[nfput].x = w_atoi(f[3]); fput[nfput].y = w_atoi(f[4]); nfput++; }
         }
         free(txt);
     }
     dpad(fmapname, d, L"");
+    free(fhg); fhg = NULL;
+    {
+        wchar_t hp[260], hn[24];
+        void *f;
+        w_cpy(hn, L"map\\", 24); dpad(hn + 4, d, L".hgt");
+        path_of(hp, L"rpg", hn, NULL);
+        f = plat_fopen(hp);
+        if (f) {
+            unsigned short wh[2];
+            if (plat_fread(f, wh, 4) == 4 && wh[0] && wh[1] && wh[0] < 2000 && wh[1] < 2000) {
+                fhg = (u8 *)malloc(wh[0] * wh[1]);
+                if (fhg && plat_fread(f, fhg, wh[0] * wh[1]) == wh[0] * wh[1]) { fhg_w = wh[0]; fhg_h = wh[1]; }
+                else { free(fhg); fhg = NULL; }
+            }
+            plat_fclose(f);
+        }
+    }
     free(fmask); fmask = NULL;
     dpad(nm, d, L"_mask");
     m = img_get(L"rpg\\map", nm, FIT_NONE, 0, 0);
@@ -659,11 +685,44 @@ static void load_field(int d)
         if (fmask) for (i = 0; i < m->w * m->h; i++) fmask[i] = m->px[i] > 0x4000;
     }
 }
-static int walkable(int x, int y)
+/* 그 자리 바닥 높이 (없으면 -999) */
+static int hat(int x, int y)
+{
+    int v;
+    if (!fhg) return 0;
+    x >>= 1; y >>= 1;
+    if (x < 0 || y < 0 || x >= fhg_w || y >= fhg_h) return -999;
+    v = fhg[y * fhg_w + x];
+    return v ? v - 128 : -999;
+}
+static int flat_ok(int x, int y)
 {
     if (!fmask) return 1;
     if (x < 0 || y < 0 || x >= fmask_w || y >= fmask_h) return 0;
     return fmask[y * fmask_w + x];
+}
+/* 지금 높이(az)에서 그 자리로 갈 수 있나: 걸어서는 STEPH 까지, 공중이면 지금 높이 조금 위까지 */
+static int walkable(int x, int y)
+{
+    int g;
+    if (!flat_ok(x, y)) return 0;
+    if (!fhg) return 1;
+    g = hat(x, y);
+    if (g == -999) return 0;
+    return g * 16 <= az + (air ? 3 * 16 : STEPH * 16);
+}
+static void start_jump(void) { if (!air && fhg) { air = 1; ajv = JUMPV; } }
+static void air_tick(void)
+{
+    int g;
+    if (!fhg) return;
+    g = hat(px_, py_);
+    { int t = air ? (g == -999 ? camz : g * 16) : az; camz += (t - camz) / 4; if (abs(t - camz) < 4) camz = t; }
+    g = hat(px_, py_);
+    if (g == -999) g = az / 16;
+    if (!air) { if (g * 16 < az - STEPH * 16) { air = 1; ajv = 0; } else az = g * 16; return; }
+    az += ajv; ajv -= GRAV;
+    if (ajv < 0 && az <= g * 16) { az = g * 16; air = 0; ajv = 0; }
 }
 static void fsay(const wchar_t *s) { w_cpy(fmsg, s, 64); fmsg_t = 50; }
 static void field_enter(int d)
@@ -673,6 +732,9 @@ static void field_enter(int d)
     load_field(d);
     if (nfnode) { px_ = fnode[0].x; py_ = fnode[0].y; cur_node_id = fnode[0].id; }
     else { px_ = fw / 2; py_ = fh / 2; }
+    air = 0; ajv = 0; az = 0;
+    if (fhg) { int g = hat(px_, py_); az = (g == -999 ? 0 : g) * 16; }
+    camz = az;
     pdir = 2; pstep = 0; enc_left = 120 + rnd(120);
     field_menu = 0;
     set_mode(M_FIELD);
@@ -789,9 +851,13 @@ static void field_step(int dx, int dy)
         }
     }
     if (!moved) return;
+    if (fhg && !air) { int g = hat(px_, py_); if (g != -999) { if (g * 16 < az - STEPH * 16) { air = 1; ajv = 0; } else az = g * 16; } }
     pstep++;
     field_check();                   /* 지점 이벤트를 먼저 (조우 전투에 가려 놓치지 않게) */
     if (mode != M_FIELD || nstk) return;
+#ifdef RPGDBG
+    if (getenv("NVNOENC")) return;
+#endif
     if (dun[cur_dun].rnd > 0) {
         enc_left -= 3;
         if (enc_left <= 0) { enc_left = 140 + rnd(160); start_battle(dun[cur_dun].rnd, 0); return; }
@@ -824,26 +890,31 @@ static void fkey(int k)
         int id = near_put();
         if (id) give_put(id);
         else if (at_exit()) { field_menu = 1; fmsel = 0; }
+        else start_jump();                 /* 아무것도 없으면 점프 */
         break;
     }
     }
 }
 /* 쿼터뷰 지도: 지도(마스크) 좌표 -> 쿼터뷰 그림 좌표 */
 /* 쿼터뷰 던전은 1.5배로 확대해서 보여줌 (검은 빈 곳이 덜 보이게) */
-#define ZN 2
-#define ZD 1
+#define ZN 3
+#define ZD 2
 static int lcx, lcy;                         /* 마지막 그린 화면 위치 (터치 좌표 계산용) */
 static int FX(int x, int y);
 static int FY(int x, int y);
 static int ZX(int x, int y) { return fiso ? FX(x, y) * ZN / ZD : x; }
 static int ZY(int x, int y) { return fiso ? FY(x, y) * ZN / ZD : y; }
+/* 높이 h(단위x16)만큼 화면에서 올라가는 양 */
+static int HX(int h16) { return (int)((long long)iey_x * h16 / 16 * ZN / ZD / 4096); }
+static int HY(int h16) { return (int)((long long)iey_y * h16 / 16 * ZN / ZD / 4096); }
+static int ghat(int x, int y) { int g = hat(x, y); return g == -999 ? 0 : g * 16; }
 static int FX(int x, int y) { return fiso ? (int)(((long long)ia * x + (long long)ib * y) / 4096 + ic / 16) : x; }
 static int FY(int x, int y) { return fiso ? (int)(((long long)idd * x + (long long)ie * y) / 4096 + iff / 16) : y; }
 static void frender(void)
 {
     wchar_t isonm[24];
     Img *m;
-    int cx = ZX(px_, py_) - GW / 2, cy = ZY(px_, py_) - (GH - 30) / 2, i;
+    int cx = ZX(px_, py_) + HX(camz) - GW / 2, cy = ZY(px_, py_) + HY(camz) - (GH - 30) / 2, i;
     if (fiso) { w_cpy(isonm, fmapname, 20); w_cat(isonm, L"_iso", 24); m = img_get(L"rpg\\map", isonm, FIT_NONE, 0, 0); }
     else m = img_get(L"rpg\\map", fmapname, FIT_NONE, 0, 0);
     wchar_t t[64];
@@ -859,7 +930,7 @@ static void frender(void)
     }
     /* 보물·채집 */
     for (i = 0; i < nfput; i++) {
-        int id = fput[i].id, x = ZX(fput[i].x, fput[i].y) - cx, y = ZY(fput[i].x, fput[i].y) - cy;
+        int id = fput[i].id, x = ZX(fput[i].x, fput[i].y) + HX(ghat(fput[i].x, fput[i].y)) - cx, y = ZY(fput[i].x, fput[i].y) + HY(ghat(fput[i].x, fput[i].y)) - cy;
         if (id <= 0 || id >= MAXPUT || R.putgot[id] || (fput[i].kind != 1 && fput[i].kind != 2)) continue;
         if (fput[i].kind == 1) { fill(x - 6, y - 5, 13, 10, RGB565(170, 110, 40)); box(x - 6, y - 5, 13, 10, C_YEL); fill(x - 1, y - 2, 3, 3, C_YEL); }
         else if ((ftick >> 2) & 1) { fill(x - 1, y - 5, 3, 11, C_WHITE); fill(x - 5, y - 1, 11, 3, C_WHITE); }
@@ -867,14 +938,14 @@ static void frender(void)
     }
     /* 목적지 (던전 클리어 지점) */
     for (i = 0; i < nfput; i++) {
-        int id = fput[i].id, x = ZX(fput[i].x, fput[i].y) - cx, y = ZY(fput[i].x, fput[i].y) - cy, r = 6 + ((ftick >> 2) & 3);
+        int id = fput[i].id, x = ZX(fput[i].x, fput[i].y) + HX(ghat(fput[i].x, fput[i].y)) - cx, y = ZY(fput[i].x, fput[i].y) + HY(ghat(fput[i].x, fput[i].y)) - cy, r = 6 + ((ftick >> 2) & 3);
         if (!is_goal(fput[i].kind) || id <= 0 || id >= MAXPUT || R.putgot[id] || !goal_dun()) continue;
         blend(x - r, y - r, r * 2 + 1, r * 2 + 1, RGB565(80, 160, 255), 120);
         fill(x - 1, y - 6, 3, 13, RGB565(200, 230, 255)); fill(x - 6, y - 1, 13, 3, RGB565(200, 230, 255));
     }
     /* 심볼 적 / 보스 */
     for (i = 0; i < nfput; i++) {
-        int id = fput[i].id, x = ZX(fput[i].x, fput[i].y) - cx, y = ZY(fput[i].x, fput[i].y) - cy, r, b;
+        int id = fput[i].id, x = ZX(fput[i].x, fput[i].y) + HX(ghat(fput[i].x, fput[i].y)) - cx, y = ZY(fput[i].x, fput[i].y) + HY(ghat(fput[i].x, fput[i].y)) - cy, r, b;
         if ((fput[i].kind != 9 && fput[i].kind != 10) || id <= 0 || id >= MAXPUT || R.putgot[id]) continue;
         b = fput[i].kind == 9 ? dun[cur_dun].sym : dun[cur_dun].boss;
         if (b <= 0) continue;
@@ -884,21 +955,30 @@ static void frender(void)
         fill(x, y - 2, 1, 3, C_WHITE); fill(x, y + 2, 1, 1, C_WHITE);
     }
     /* 출구 */
-    if (nfnode) { int x = ZX(fnode[0].x, fnode[0].y) - cx, y = ZY(fnode[0].x, fnode[0].y) - cy; box(x - 10, y - 10, 21, 21, ((ftick >> 3) & 1) ? C_GREEN : RGB565(40, 140, 60)); }
+    if (nfnode) { int x = ZX(fnode[0].x, fnode[0].y) + HX(ghat(fnode[0].x, fnode[0].y)) - cx, y = ZY(fnode[0].x, fnode[0].y) + HY(ghat(fnode[0].x, fnode[0].y)) - cy; box(x - 10, y - 10, 21, 21, ((ftick >> 3) & 1) ? C_GREEN : RGB565(40, 140, 60)); }
     /* 주인공 */
     {
         SprSet *ss = NULL;
         static SprSet fs;
         static int fs_loaded;
-        int x = ZX(px_, py_) - cx, y = ZY(px_, py_) - cy;
+        int x = ZX(px_, py_) + HX(az) - cx, y = ZY(px_, py_) + HY(az) - cy;
+        if (fhg) {                       /* 발밑 그림자 (점프하면 떨어져 보임) */
+            int g = ghat(px_, py_), sx = ZX(px_, py_) + HX(g) - cx, sy = ZY(px_, py_) + HY(g) - cy + 3, r = air ? 8 - (az - g) / 64 : 10, k;
+            if (r < 4) r = 4;
+            for (k = -2; k <= 2; k++) { int rr = r * (k == 0 ? 6 : k == 1 || k == -1 ? 5 : 3) / 6; blend(sx - rr, sy + k, rr * 2 + 1, 1, C_BLACK, 120); }
+        }
         if (!fs_loaded) { fs_loaded = spr_load(&fs, L"필드") ? 1 : -1; }
         if (fs_loaded > 0) ss = &fs;
         if (ss) {
             static const wchar_t *an[] = { L"아래", L"위", L"아래", L"왼쪽", L"오른쪽" };
-            int ai = spr_find(ss, an[pdir]);
+            static const wchar_t *aj[] = { L"점프아래", L"점프위", L"점프아래", L"점프왼쪽", L"점프오른쪽" };
+            int ai = air ? spr_find(ss, aj[pdir]) : -1, jmp = ai >= 0;
+            if (ai < 0) ai = spr_find(ss, an[pdir]);
             if (ai < 0) ai = 0;
             { int n = ss->an[ai].n, fr = 0;          /* 0번 = 서 있기, 걸을 때는 1번부터 돎 */
-              if (held_dir) fr = n >= 3 ? 1 + (pstep / 2) % (n - 1) : (pstep / 2) % n;
+              if (jmp) { int ph = (JUMPV - ajv) * n / (2 * JUMPV + 1); fr = ph < 0 ? 0 : ph >= n ? n - 1 : ph; }   /* 오르다 내려오는 동안 순서대로 */
+              else if (air && n >= 5) fr = ajv > 0 ? 3 : 7 < n ? 7 : n - 1;   /* 공중: 다리를 벌린 걸음 그림 */
+              else if (held_dir) fr = n >= 3 ? 1 + (pstep / 2) % (n - 1) : (pstep / 2) % n;
               spr_draw(ss, ai, fr, x, y + 4, fiso ? 256 * ZN / ZD : 256, 0, 0, 0); }
         } else {
             fill(x - 5, y - 12, 11, 14, RGB565(200, 140, 255)); fill(x - 4, y - 18, 9, 7, RGB565(255, 220, 200));
@@ -937,34 +1017,43 @@ void rpg_key(int k) { if (mode == M_WORLD) wkey(k); else if (mode == M_FIELD) fk
 /* ---------- 터치로 이동: 누른 곳까지 길 찾아 걸어감 ---------- */
 static signed char wpath[600];
 static int wp_tx, wp_ty, wp_act;
+static u8 wjump[600];
 static void path_to(int tx, int ty)
 {
     enum { N = 160 };
-    static int pr[N * N], q[N * N]; static u8 seen[N * N];
+    static int pr[N * N], q[N * N]; static u8 seen[N * N], jf[N * N]; static signed char hh[N * N];
     int qh = 0, qt = 0, ox = px_ - 6 * (N / 2), oy = py_ - 6 * (N / 2), s0 = (N / 2) * N + N / 2, best = s0, bd, i, n;
     memset(seen, 0, sizeof seen);
     bd = (px_ - tx) * (px_ - tx) + (py_ - ty) * (py_ - ty);
-    seen[s0] = 1; pr[s0] = -1; q[qt++] = s0;
+    seen[s0] = 1; pr[s0] = -1; q[qt++] = s0; hh[s0] = (signed char)(fhg ? ghat(px_, py_) / 16 : 0); jf[s0] = 0;
     while (qh < qt) {
         int c = q[qh++], cx = c % N, cy = c / N, d;
         int wx = ox + cx * 6, wy = oy + cy * 6, dd = (wx - tx) * (wx - tx) + (wy - ty) * (wy - ty);
         if (dd < bd) { bd = dd; best = c; }
         if (dd < 20) break;
         for (d = 0; d < 4; d++) {
-            int nx = cx + (d == 3) - (d == 2), ny = cy + (d == 1) - (d == 0), k;
+            int nx = cx + (d == 3) - (d == 2), ny = cy + (d == 1) - (d == 0), k, g, j = 0;
             if (nx < 0 || ny < 0 || nx >= N || ny >= N) continue;
             k = ny * N + nx;
-            if (seen[k] || !walkable(ox + nx * 6, oy + ny * 6)) continue;
-            seen[k] = 1; pr[k] = c; q[qt++] = k;
+            if (seen[k] || !flat_ok(ox + nx * 6, oy + ny * 6)) continue;
+            if (fhg) {
+                g = hat(ox + nx * 6, oy + ny * 6);
+                if (g == -999) continue;
+                if (g > hh[c] + JUMPH) continue;        /* 점프로도 못 오름 */
+                if (g > hh[c] + STEPH) j = 1;           /* 점프해야 오름 */
+                hh[k] = (signed char)g;
+            }
+            seen[k] = 1; pr[k] = c; jf[k] = (u8)j; q[qt++] = k;
         }
     }
-    /* 거꾸로 따라가며 방향 기록 */
     n = 0;
     for (i = best; i != s0 && pr[i] >= 0 && n < 600; i = pr[i]) {
         int p2 = pr[i], ddx = i % N - p2 % N, ddy = i / N - p2 / N;
-        wpath[n++] = (signed char)(ddy < 0 ? 1 : ddy > 0 ? 2 : ddx < 0 ? 3 : 4);
+        wpath[n] = (signed char)(ddy < 0 ? 1 : ddy > 0 ? 2 : ddx < 0 ? 3 : 4);
+        wjump[n] = jf[i];
+        n++;
     }
-    for (i = 0; i < n / 2; i++) { signed char t = wpath[i]; wpath[i] = wpath[n - 1 - i]; wpath[n - 1 - i] = t; }
+    for (i = 0; i < n / 2; i++) { signed char t = wpath[i]; u8 u = wjump[i]; wpath[i] = wpath[n - 1 - i]; wjump[i] = wjump[n - 1 - i]; wpath[n - 1 - i] = t; wjump[n - 1 - i] = u; }
     nwpath = n; iwpath = 0;
 }
 static void path_tick(void)
@@ -972,9 +1061,19 @@ static void path_tick(void)
     int d;
     if (iwpath >= nwpath) return;
     if (field_menu || fmsg_t > 20) return;
-    d = wpath[iwpath++];
+    d = wpath[iwpath];
+    if (wjump[iwpath] && fhg) {                /* 턱: 점프해서 충분히 오른 뒤 한 걸음 */
+        int nx = px_ + (d == 3 ? -6 : d == 4 ? 6 : 0), ny = py_ + (d == 1 ? -6 : d == 2 ? 6 : 0), g = hat(nx, ny);
+        if (!air) { start_jump(); held_dir = d; pdir = d; return; }
+        if (g != -999 && az < g * 16 - 2 * 16) return;
+    }
+    iwpath++;
     held_dir = d; pdir = d;
-    field_step(d == 3 ? -6 : d == 4 ? 6 : 0, d == 1 ? -6 : d == 2 ? 6 : 0);
+    {
+        int ox = px_, oy = py_;
+        field_step(d == 3 ? -6 : d == 4 ? 6 : 0, d == 1 ? -6 : d == 2 ? 6 : 0);
+        if (px_ == ox && py_ == oy && mode == M_FIELD) { nwpath = iwpath = 0; held_dir = 0; return; }   /* 막힘 */
+    }
     if (mode != M_FIELD) { nwpath = iwpath = 0; held_dir = 0; return; }
     if (iwpath >= nwpath) {
         held_dir = 0;
@@ -982,7 +1081,7 @@ static void path_tick(void)
     }
 }
 /* 화면 좌표 -> 지도(마스크) 좌표 */
-static void scr2map(int x, int y, int *mx, int *my)
+static void scr2map0(int x, int y, int *mx, int *my)
 {
     if (!fiso) { *mx = x + lcx; *my = y + lcy; return; }
     {
@@ -992,6 +1091,20 @@ static void scr2map(int x, int y, int *mx, int *my)
         *mx = (int)((d * sx - b * sy) / det); *my = (int)((-c * sx + a * sy) / det);
     }
 }
+/* 화면 좌표 -> 지도 좌표. 높은 곳이 앞에 보이므로 높은 높이부터 맞춰 봄 */
+static void scr2map(int x, int y, int *mx, int *my)
+{
+    int h;
+    if (fiso && fhg && (iey_x || iey_y)) {
+        for (h = 60; h >= -60; h--) {
+            int ax, ay, g;
+            scr2map0(x - HX(h * 16), y - HY(h * 16), &ax, &ay);
+            g = hat(ax, ay);
+            if (g != -999 && g >= h - 1 && g <= h + 1) { *mx = ax; *my = ay; return; }
+        }
+    }
+    scr2map0(x, y, mx, my);
+}
 void rpg_tap(int x, int y)
 {
     if (mode == M_WORLD) {
@@ -1000,7 +1113,7 @@ void rpg_tap(int x, int y)
         else if (y >= 64 && y < 64 + 9 * 22) { int i = wtop + (y - 64) / 22; if (i < nwlist) { if (i == wsel) wkey(K_OK); else { wsel = i; se_cur(); } } }
         else if (y < 40) wkey(K_BACK);
     } else if (mode == M_FIELD) {
-        int mx, my, pxs = ZX(px_, py_) - lcx, pys = ZY(px_, py_) - lcy, i;
+        int mx, my, pxs = ZX(px_, py_) + HX(az) - lcx, pys = ZY(px_, py_) + HY(az) - lcy, i;
         if (field_menu) { if (y >= 46 && y < 46 + 66 && x > GW - 150) { fmsel = (y - 46) / 22; fkey(K_OK); } else fkey(K_BACK); return; }
         if (fmsg_t) { fmsg_t = 0; return; }
         if (y < 22) { fkey(K_MENU); return; }                 /* 위 띠: 메뉴 */
@@ -1010,10 +1123,10 @@ void rpg_tap(int x, int y)
         /* 상자·출구·보스를 누르면 그 자리로 가서 바로 조사 */
         wp_act = 0;
         for (i = 0; i < nfput; i++) {
-            int sx = ZX(fput[i].x, fput[i].y) - lcx, sy = ZY(fput[i].x, fput[i].y) - lcy;
+            int sx = ZX(fput[i].x, fput[i].y) + HX(ghat(fput[i].x, fput[i].y)) - lcx, sy = ZY(fput[i].x, fput[i].y) + HY(ghat(fput[i].x, fput[i].y)) - lcy;
             if ((x - sx) * (x - sx) + (y - sy) * (y - sy) < 20 * 20 && !R.putgot[fput[i].id]) { mx = fput[i].x; my = fput[i].y; wp_act = 1; }
         }
-        if (nfnode) { int sx = ZX(fnode[0].x, fnode[0].y) - lcx, sy = ZY(fnode[0].x, fnode[0].y) - lcy;
+        if (nfnode) { int sx = ZX(fnode[0].x, fnode[0].y) + HX(ghat(fnode[0].x, fnode[0].y)) - lcx, sy = ZY(fnode[0].x, fnode[0].y) + HY(ghat(fnode[0].x, fnode[0].y)) - lcy;
             if ((x - sx) * (x - sx) + (y - sy) * (y - sy) < 22 * 22) { mx = fnode[0].x; my = fnode[0].y; wp_act = 1; } }
         wp_tx = mx; wp_ty = my;
         path_to(mx, my);
@@ -1025,6 +1138,7 @@ int rpg_tick(void)
     ftick++;
     if (mode == M_FIELD) {
         if (fmsg_t) fmsg_t--;
+        air_tick();
         path_tick();
         return 1;
     }
@@ -1072,6 +1186,19 @@ static int a_bfs(int tx, int ty)
     for (i = best; px[i] != s0 && px[i] >= 0; i = px[i]);
     { int dx = i % N - N / 2, dy = i / N - N / 2; return dy < 0 ? K_UP : dy > 0 ? K_DOWN : dx < 0 ? K_LEFT : K_RIGHT; }
 }
+/* 자동 진행: 터치 이동과 같은 길찾기(점프 포함)로 걷게 함. -1 = 걷는 중, 0 = 도착/못 감 */
+static int a_go(int tx, int ty)
+{
+    int dx = px_ - tx, dy = py_ - ty;
+    if (iwpath < nwpath) return -1;
+    if (dx * dx + dy * dy < 36) return 0;
+    path_to(tx, ty);
+    wp_act = 0;
+    if (!nwpath) return 0;
+    { int ex = px_, ey = py_, i; for (i = 0; i < nwpath; i++) { int d = wpath[i]; ex += d == 3 ? -6 : d == 4 ? 6 : 0; ey += d == 1 ? -6 : d == 2 ? 6 : 0; }
+      if ((ex - tx) * (ex - tx) + (ey - ty) * (ey - ty) > (dx * dx + dy * dy) - 36) { nwpath = 0; return 0; } }   /* 더 가까워지지 않음 */
+    return -1;
+}
 int rpg_autokey(void)
 {
     if (!rpg_on) return K_OK;
@@ -1080,13 +1207,14 @@ int rpg_autokey(void)
         if (a_dun != cur_dun) { memset(avis, 0, sizeof avis); a_dun = cur_dun; a_lock = -1; }
         for (i = 0; i < nfnode; i++) { int dx = fnode[i].x - px_, dy = fnode[i].y - py_; if (dx * dx + dy * dy < 16 * 16) avis[i] = 1; }
         if (field_menu) { if (fmsel != 2) return K_DOWN; return K_OK; }
+        if (iwpath < nwpath) return -1;
         if (near_put()) return K_OK;
         /* 정한 목표는 닿거나 포기할 때까지 유지 (가까운 상자가 바뀌며 왔다갔다 하는 것 방지) */
         if (a_lock >= 0 && a_lockn++ < 1500) {
             int still = 0;
             if (a_lockput) { for (i = 0; i < nfput; i++) if (fput[i].id == a_lockput && !R.putgot[a_lockput]) still = 1; }
             else if (!avis[a_lock]) still = 1;
-            if (still) { k = a_bfs(a_tx, a_ty); if (k) return k; }
+            if (still) { k = a_go(a_tx, a_ty); if (k) return k; }
         } else if (a_lock >= 0) {           /* 너무 오래 걸림: 포기 */
             fprintf(stderr, "AUTO-TIMEOUT dun%d lock %d put %d\n", cur_dun, a_lock, a_lockput);
             if (a_lockput) R.putgot[a_lockput] = 1; else avis[a_lock] = 1;
@@ -1121,7 +1249,7 @@ int rpg_autokey(void)
             for (j = 0; j < nfput; j++) if (fput[j].x == tx && fput[j].y == ty) a_lockput = fput[j].id;
             if (a_lockput) a_lock = 0;
         }
-        k = a_bfs(tx, ty);
+        k = a_go(tx, ty);
         { static int cnt; if (++cnt % (cur_dun == 3 ? 10 : 500) == 1) fprintf(stderr, "AUTO-FIELD dun%d pos %d,%d target %d,%d best %d exit%d k%d\n", cur_dun, px_, py_, tx, ty, best, want_exit, k); }
         if (!k) { fprintf(stderr, "AUTO-GIVEUP dun%d target %d,%d pos %d,%d\n", cur_dun, tx, ty, px_, py_); if (want_exit) return K_OK; for (i = 0; i < nfnode; i++) if (fnode[i].x == tx && fnode[i].y == ty) avis[i] = 1; for (i = 0; i < nfput; i++) if (fput[i].x == tx && fput[i].y == ty && fput[i].id > 0 && fput[i].id < MAXPUT) R.putgot[fput[i].id] = 1; return 0; }
         return k;
@@ -1179,4 +1307,7 @@ int rpg_autokey(void)
     }
     return K_OK;
 }
+#endif
+#ifdef RPGDBG
+void rpg_dbgpos(void) { fprintf(stderr, "POS %d,%d az %d air %d lc %d,%d\n", px_, py_, az, air, lcx, lcy); }
 #endif

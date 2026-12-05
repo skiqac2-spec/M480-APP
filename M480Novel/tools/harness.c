@@ -123,14 +123,18 @@ int main(int argc, char **argv)
         if (line[0] == 'k' && sscanf(line + 2, "%63s", a) == 1) { int k = keyname(a); if (!k) fprintf(stderr, "bad key %s\n", a); nv_key(k); ticks(1); }
         else if (line[0] == 't' && sscanf(line + 2, "%d %d", &x, &y) == 2) { nv_tap(x, y); ticks(1); }
         else if (line[0] == 'w' && sscanf(line + 2, "%d", &x) == 1) ticks(x);
-        else if (line[0] == 's' && sscanf(line + 2, "%63s", b) == 1) snap(b);
+        else if (line[0] == 's' && sscanf(line + 2, "%63s", b) == 1) { snap(b);
+#ifdef RPGDBG
+            { extern void rpg_dbgpos(void); rpg_dbgpos(); }
+#endif
+        }
 #ifdef RPGDBG
         else if (line[0] == 'a' && sscanf(line + 2, "%d %d", &x, &y) == 2) {
             extern int rpg_autokey(void); int i, lm = -1;
             for (i = 0; i < x; i++) {
                 int k = (mode == M_WORLD || mode == M_FIELD) ? rpg_autokey() : K_OK;
                 if (mode != lm) { fprintf(stderr, "AUTO %d mode %d\n", i, mode); lm = mode; }
-                if (k) nv_key(k);
+                if (k > 0) nv_key(k);
                 ticks(mode == M_FIELD ? 1 : 3);
                 if (y && i % y == 0) { char nm[32]; snprintf(nm, 32, "auto%05d", i / y); snap(nm); }
                 if (nv_wants_quit()) break;
