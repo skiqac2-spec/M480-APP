@@ -844,6 +844,8 @@ void battle_key(int k)
         if (k == K_UP) { csel = (csel + ncmd() - 1) % ncmd(); se_cur(); }
         else if (k == K_DOWN) { csel = (csel + 1) % ncmd(); se_cur(); }
         else if (k == K_OK) cmd_ok();
+        else if (k == K_TRI) { csel = 1; cmd_ok(); }     /* △ 기술 */
+        else if (k == K_SQR) { csel = 2; cmd_ok(); }     /* □ 도구 */
         else if (k == K_BACK) prev_actor();
         break;
     case P_SKILL: case P_ITEM:

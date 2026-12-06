@@ -224,6 +224,9 @@ static int err_tap(int x, int y)
 }
 void nv_key(int k)
 {
+    /* 세모 = 메뉴, 네모 = (필드) 점프. 전투에서는 기술·도구 바로 고르기 */
+    if (k == K_TRI && mode != M_BATTLE) k = K_MENU;
+    if (k == K_SQR && mode != M_BATTLE && mode != M_FIELD) return;
     switch (mode) {
     case M_SELECT: sel_key(k); break;
     case M_VN: vn_key(k); break;

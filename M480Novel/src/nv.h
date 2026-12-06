@@ -16,7 +16,7 @@ extern u16 *FB;              /* RGB565 화면 버퍼 GW*GH */
 
 /* ---------- 키 ---------- */
 enum { K_UP = 1, K_DOWN, K_LEFT, K_RIGHT, K_OK, K_BACK, K_MENU, K_SOFTL, K_SOFTR,
-       K_AUTO, K_SKIP, K_LOG, K_HIDE, K_SAVE, K_LOADK };
+       K_AUTO, K_SKIP, K_LOG, K_HIDE, K_SAVE, K_LOADK, K_TRI, K_SQR };   /* K_TRI/K_SQR: 세모·네모 단추 */
 
 /* ---------- 게임 <- 플랫폼 ---------- */
 void nv_init(int w, int h, u16 *fb, unsigned seed);
@@ -254,7 +254,7 @@ extern int mode, tickn;
 void set_mode(int m);
 extern int cfg_speed, cfg_auto, cfg_bgm, cfg_se, cfg_voice;
 /* 입력 (input.c) */
-enum { KA_UP, KA_DOWN, KA_LEFT, KA_RIGHT, KA_OK, KA_BACK, KA_MENU, KA_AUTO, KA_SKIP, NKA };
+enum { KA_UP, KA_DOWN, KA_LEFT, KA_RIGHT, KA_OK, KA_BACK, KA_MENU, KA_AUTO, KA_SKIP, KA_TRI, KA_SQR, NKA };
 extern int keymap[NKA][2], key_capture, key_held_src, cfg_pad, cfg_pad_size, cfg_pad_alpha;
 extern const wchar_t *ka_name[NKA];
 void keymap_default(void);

@@ -897,6 +897,7 @@ static void fkey(int k)
         else { kdir = 0; kstep = 4; held_dir = d; }   /* 한 번 누름: 두 칸 */
         break;
     }
+    case K_SQR: start_jump(); break;            /* □ 점프 */
     case K_OK: {
         int id = near_put();
         if (id) give_put(id);
