@@ -67,7 +67,8 @@ static Actor pa[4], ea[MAXE];
 static void battle_render_fp(void);
 typedef struct { int x, y, val, t; u16 col; } Pop;
 static Pop pops[8];
-static int side;
+static int side, grid;
+static int g_key(int k); static int g_tap(int x, int y); static void g_tick(void); static void g_render(void); static void g_start(void); static void g_after(void); static void g_next(void);
 static void a_play(Actor *a, const wchar_t *nm)
 {
     int i;
@@ -324,13 +325,15 @@ void battle_start(const wchar_t *list, int isboss, const wchar_t *bg, int noesca
     play_bgm_name(bgm && *bgm ? bgm : isboss && G.bgm_boss[0] ? G.bgm_boss : G.bgm_battle);
     side = G.battle_side;
     if (side) layout_side(); else layout();
+    grid = G.battle_grid;
+    if (grid) { side = 0; g_start(); }
     nmq = mshow = 0; nmwin = 0;
     shake = flashall = 0; endstate = 0;
     pend_vo[0] = 0;
     bvoice_any(isboss ? 30 : 29);
     if (nen == 1) sayf(0, 0, NULL, L"%s이(가) 나타났다!", en[0].name);
     else sayf(0, 0, NULL, L"%s 무리가 나타났다!", ed(0)->name);
-    phase = P_MSG; ret_phase = P_CMD;
+    phase = P_MSG; ret_phase = grid ? 24 /* P_GAFTER */ : P_CMD;
     actor = 0;
     set_mode(M_BATTLE);
 }
@@ -468,6 +471,8 @@ static void use_effect(int who, Skill *s, int tgt, int isitem)
     }
 }
 
+static int force_tgt = -1;           /* 격자 전투: 적이 노릴 아군 */
+static int force_skill;              /* 1 기술만, -1 기술 안 씀, 0 원래대로 */
 static void do_act(Act *a)
 {
     nmwin = 0;
@@ -526,14 +531,14 @@ static void do_act(Act *a)
         Enemy *e;
         if (!en[j].alive || !any_party()) return;
         e = ed(j);
-        if (e->nskill && rnd(100) < e->ai_rate) {
+        if (e->nskill && force_skill >= 0 && (force_skill > 0 || rnd(100) < e->ai_rate)) {
             Skill *s = &skills[e->skills[rnd(e->nskill)]];
-            t = rand_alive_party();
+            t = force_tgt >= 0 && p_alive(force_tgt) ? force_tgt : rand_alive_party();
             pending_val = 10 + (t < 0 ? 0 : t);
             sayf(EV_EACT, j, NULL, L"%s은(는) %s을(를) 사용했다!", en[j].name, s->name);
             use_effect(a->who, s, t, 0);
         } else {
-            t = rand_alive_party();
+            t = force_tgt >= 0 && p_alive(force_tgt) ? force_tgt : rand_alive_party();
             if (t < 0) return;
             pending_val = 10 + t;
             sayf(EV_EACT, j, NULL, L"%s의 공격!", en[j].name);
@@ -657,6 +662,7 @@ static void show_next_msg(void)
         nmq = mshow = 0;
         if (ret_phase == P_END) { phase = P_END; finish(); return; }
         if (ret_phase == P_EXEC) { phase = P_EXEC; next_act(); return; }
+        if (grid && ret_phase == 24) { phase = 24; g_after(); return; }
         phase = ret_phase;
         return;
     }
@@ -668,6 +674,7 @@ static void show_next_msg(void)
     if (m->vo[0]) fprintf(stderr, "VOICE %ls\n", m->vo);
 #endif
     if (m->vo[0] && cfg_voice) { wchar_t p[260]; if (find_media(p, L"voice", m->vo, 1)) snd_voice(p); }
+    if (grid) { int g_msg_ev(Msg *m); if (g_msg_ev(m)) return; }
     if (side) {
         int i;
         Actor *a;
@@ -834,6 +841,7 @@ static void move_e(int d)
 }
 void battle_key(int k)
 {
+    if (grid && g_key(k)) return;
     if (k == K_SOFTR) k = K_OK;
     if (k == K_SOFTL) k = K_BACK;
     switch (phase) {
@@ -937,6 +945,7 @@ static int sk_tap(int x, int y)
 void battle_tap(int x, int y)
 {
     int i;
+    if (grid) { g_tap(x, y); return; }
     if (phase == P_MSG) { mtimer = 0; return; }
     if (side && ui_skin() && sk_tap(x, y)) return;
     if (side && ui_skin()) return;
@@ -1046,6 +1055,7 @@ int battle_tick(void)
 {
     int i, r = 0;
     if (side) { side_tick(); r = 1; }
+    if (grid) { g_tick(); r = 1; }
     for (i = 0; i < nen; i++) {
         if (en[i].blink) { en[i].blink--; r = 1; }
         if (en[i].fade) { en[i].fade--; r = 1; }
@@ -1352,6 +1362,7 @@ static void battle_render_side(void)
 }
 void battle_render(void)
 {
+    if (grid) { g_render(); return; }
     if (side) { battle_render_side(); return; }
     battle_render_fp();
 }
@@ -1430,3 +1441,5 @@ static void battle_render_fp(void)
     } else if (phase == P_SKILL || phase == P_ITEM) draw_list();
     (void)knows;
 }
+
+#include "bgrid.inc"

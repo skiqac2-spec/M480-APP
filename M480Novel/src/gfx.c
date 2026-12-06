@@ -494,3 +494,35 @@ void img_draw_sub(Img *im, int sx, int sy, int sw, int sh, int x, int y, int alp
         }
     }
 }
+
+/* 크기를 바꿔 그리기 (scale: 256 = 원래 크기, 가까운 점) */
+void img_draw_sub_s(Img *im, int sx, int sy, int sw, int sh, int x, int y, int scale, int alpha, int flip, u16 flash, int dim)
+{
+    int dw, dh, i, j;
+    u32 dm = dim == 0 ? 32 : dim == 1 ? 21 : dim == 2 ? 14 : 8;
+    static short mx[GWMAX];
+    if (!im || scale <= 0) return;
+    if (scale == 256) { img_draw_sub(im, sx, sy, sw, sh, x, y, alpha, flip, flash, dim); return; }
+    if (alpha > 256) alpha = 256;
+    if (alpha <= 0 || sw <= 0 || sh <= 0) return;
+    dw = sw * scale / 256; dh = sh * scale / 256;
+    if (dw <= 0 || dh <= 0) return;
+    for (i = 0; i < dw && i < GWMAX; i++) { int xx = x + i, u = i * 256 / scale; if (flip) u = sw - 1 - u; mx[i] = (short)(xx < 0 || xx >= GW || u < 0 || u >= sw || sx + u >= im->w ? -1 : sx + u); }
+    for (j = 0; j < dh; j++) {
+        int yy = y + j, v = sy + j * 256 / scale;
+        const u16 *s; const u8 *a; u16 *d;
+        if (yy < 0 || yy >= GH || v >= im->h) continue;
+        s = im->px + v * im->w; a = im->a ? im->a + v * im->w : NULL; d = FB + yy * GW;
+        for (i = 0; i < dw && i < GWMAX; i++) {
+            int u = mx[i]; u32 av; u16 c;
+            if (u < 0) continue;
+            av = a ? a[u] : 255;
+            if (!av) continue;
+            c = s[u];
+            if (dm < 32) c = bl(0, c, dm);
+            if (flash) c = bl(c, flash, 20);
+            av = av * (u32)alpha >> 8;
+            if (av >= 250) d[x + i] = c; else d[x + i] = bl(d[x + i], c, (av + 4) >> 3);
+        }
+    }
+}

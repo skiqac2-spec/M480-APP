@@ -278,12 +278,22 @@ static void create_dib(void)
     olddib = (HBITMAP)SelectObject(memdc, dib);
     ReleaseDC(hwnd, dc);
 }
+/* 그린 화면을 바로 화면에 옮김 (WM_PAINT 를 기다리지 않음) */
+static void present(void)
+{
+    HDC dc = GetDC(hwnd);
+    if (!dc) return;
+    if (dstW == GW && dstH == GH) BitBlt(dc, dstX, dstY, GW, GH, memdc, 0, 0, SRCCOPY);
+    else StretchBlt(dc, dstX, dstY, dstW, dstH, memdc, 0, 0, GW, GH, SRCCOPY);
+    ReleaseDC(hwnd, dc);
+}
 static void redraw(void)
 {
     nv_render();
     GDIFLUSH();
-    InvalidateRect(hwnd, NULL, FALSE);
+    present();
 }
+static int app_active = 1, need_draw;
 static void fullscreen(void)
 {
 #ifdef _WIN32_WCE
@@ -355,7 +365,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
     case WM_ACTIVATE:
-        if (LOWORD(wp) != WA_INACTIVE) { fullscreen(); audio_pause(0); softkeys(h, 1); } else { audio_pause(1); softkeys(h, 0); }
+        if (LOWORD(wp) != WA_INACTIVE) { app_active = 1; fullscreen(); audio_pause(0); softkeys(h, 1); InvalidateRect(h, NULL, TRUE); }
+        else { app_active = 0; audio_pause(1); softkeys(h, 0); nv_release_all(); }
         break;
     case WM_SIZE:
         calc_dst();
@@ -385,20 +396,20 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         if (msg == WM_LBUTTONDOWN) { down = 1; SetCapture(h); nv_touch(gx, gy, 0); }
         else if (msg == WM_MOUSEMOVE) nv_touch(gx, gy, 1);
         else { if (!down) return 0; down = 0; ReleaseCapture(); nv_touch(gx, gy, 2); }
-        redraw();
+        need_draw = 1;
         if (nv_wants_quit()) DestroyWindow(h);
         return 0;
     }
     case WM_HOTKEY:
         if (wp == 0xB001 || wp == 0xB002) {
-            nv_key(wp == 0xB001 ? K_SOFTL : K_SOFTR); redraw();
+            nv_key(wp == 0xB001 ? K_SOFTL : K_SOFTR); need_draw = 1;
             if (nv_wants_quit()) DestroyWindow(h);
             return 0;
         }
         break;
     case WM_KEYUP:
         if (wp == 0xE5 && pImmGetVirtualKey) wp = pImmGetVirtualKey(h);
-        if (nv_rawkey((int)wp, 0)) redraw();
+        if (nv_rawkey((int)wp, 0)) need_draw = 1;
         return 0;
     case WM_KEYDOWN: {
         int k;
@@ -407,23 +418,18 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         if (wp == VK_F4) { nv_suspend(); softkeys(h, 0); DestroyWindow(h); return 0; }   /* 종료 버튼: 저장하고 끝 */
         if (wp == VK_F3) return 0;
 #endif
-        if (nv_rawkey((int)wp, 1)) { redraw(); if (nv_wants_quit()) DestroyWindow(h); return 0; }
+        if (nv_rawkey((int)wp, 1)) { need_draw = 1; if (nv_wants_quit()) DestroyWindow(h); return 0; }
         k = mapkey(wp);
-        if (k) { nv_key(k); redraw(); }
+        if (k) { nv_key(k); need_draw = 1; }
         if (nv_wants_quit()) DestroyWindow(h);
         return 0;
     }
-    case WM_TIMER:
-        if (nv_tick()) redraw();
-        if (nv_wants_quit()) DestroyWindow(h);
-        return 0;
     case WM_CLOSE:
         nv_suspend();
         DestroyWindow(h);
         return 0;
     case WM_DESTROY:
         softkeys(h, 0);
-        KillTimer(h, 1);
         audio_stop();
         PostQuitMessage(0);
         return 0;
@@ -494,10 +500,32 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmd, int show)
     redraw();
     ShowWindow(hwnd, show);
     UpdateWindow(hwnd);
-    SetTimer(hwnd, 1, 25, NULL);
-    while (GetMessageW(&m, NULL, 0, 0)) {
-        TranslateMessage(&m);
-        DispatchMessageW(&m);
+    /* 게임 반복: 메시지를 다 처리하고, 25ms 마다 진행. 그리기가 늦어도 진행 속도는 시계에 맞춤 */
+    {
+        DWORD last = GetTickCount();
+        for (;;) {
+            DWORD now;
+            int quitmsg = 0;
+            while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
+                if (m.message == WM_QUIT) { quitmsg = 1; break; }
+                TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+            if (quitmsg || !IsWindow(hwnd)) break;
+            if (!app_active) { MsgWaitForMultipleObjects(0, NULL, FALSE, INFINITE, QS_ALLINPUT); last = GetTickCount(); continue; }
+            now = GetTickCount();
+            if (now - last >= 25) {
+                int n = (int)((now - last) / 25), r = 0;
+                if (n > 4) { n = 4; last = now; } else last += (DWORD)n * 25;
+                while (n--) r |= nv_tick();
+                if (r || need_draw) { need_draw = 0; redraw(); }
+                if (nv_wants_quit()) { DestroyWindow(hwnd); continue; }
+            } else if (need_draw) { need_draw = 0; redraw(); }
+            else {
+                DWORD w = 25 - (now - last);
+                MsgWaitForMultipleObjects(0, NULL, FALSE, w > 2 ? w - 1 : 1, QS_ALLINPUT);
+            }
+        }
     }
     SelectObject(memdc, olddib);
     DeleteObject(dib);

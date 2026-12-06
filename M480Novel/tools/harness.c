@@ -123,6 +123,7 @@ int main(int argc, char **argv)
         int x, y;
         if (line[0] == 'k' && sscanf(line + 2, "%63s", a) == 1) { int k = keyname(a); if (!k) fprintf(stderr, "bad key %s\n", a); nv_key(k); ticks(1); }
         else if (line[0] == 't' && sscanf(line + 2, "%d %d", &x, &y) == 2) { nv_touch(x, y, 0); ticks(1); nv_touch(x, y, 2); ticks(1); }
+        else if (line[0] == 'R' && sscanf(line + 2, "%d", &x) == 1) { clock_t c0 = clock(); int q; for (q = 0; q < x; q++) nv_render(); fprintf(stderr, "RENDER %.3f ms\n", (clock() - c0) * 1000.0 / CLOCKS_PER_SEC / x); }
         else if (line[0] == 'D' && sscanf(line + 2, "%d %d", &x, &y) == 2) { nv_touch(x, y, 0); ticks(1); }   /* 누르고 있기 */
         else if (line[0] == 'U' && sscanf(line + 2, "%d %d", &x, &y) == 2) { nv_touch(x, y, 2); ticks(1); }   /* 떼기 */
         else if (line[0] == 'w' && sscanf(line + 2, "%d", &x) == 1) ticks(x);
@@ -135,7 +136,7 @@ int main(int argc, char **argv)
         else if (line[0] == 'a' && sscanf(line + 2, "%d %d", &x, &y) == 2) {
             extern int rpg_autokey(void); int i, lm = -1;
             for (i = 0; i < x; i++) {
-                int k = (mode == M_WORLD || mode == M_FIELD) ? rpg_autokey() : K_OK;
+                extern int battle_autokey(void); int k = (mode == M_WORLD || mode == M_FIELD) ? rpg_autokey() : mode == M_BATTLE ? battle_autokey() : K_OK;
                 if (mode != lm) { fprintf(stderr, "AUTO %d mode %d\n", i, mode); lm = mode; }
                 if (k > 0) nv_key(k);
                 ticks(mode == M_FIELD ? 1 : 3);

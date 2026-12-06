@@ -327,10 +327,10 @@ static void sl_render(void)
 }
 
 /* ---------- 설정 ---------- */
-#define NCFG 10   /* 마지막 = 돌아가기 */
-#define CFG_ROW 26
+#define NCFG 11   /* 마지막 = 돌아가기 */
+#define CFG_ROW 24
 static const wchar_t *cfgn[] = { L"글자 속도", L"자동 진행 빠르기", L"음악 크기", L"효과음 크기", L"음성 크기",
-                                 L"화면 터치 버튼", L"터치 버튼 크기", L"터치 버튼 진하기", L"키 설정", L"돌아가기" };
+                                 L"화면 터치 버튼", L"터치 버튼 크기", L"터치 버튼 진하기", L"키 설정", L"초당 그림 수 표시", L"돌아가기" };
 static int keyscr, ksel;          /* 키 설정 화면 */
 static int *cfgv(int i) { return i == 0 ? &cfg_speed : i == 1 ? &cfg_auto : i == 2 ? &cfg_bgm : i == 3 ? &cfg_se : i == 4 ? &cfg_voice : i == 5 ? &cfg_pad : i == 6 ? &cfg_pad_size : &cfg_pad_alpha; }
 static void cfg_range(int i, int *mn, int *mx) { if (i < 2) { *mn = 1; *mx = 5; } else if (i < 5) { *mn = 0; *mx = 10; } else if (i == 5) { *mn = 0; *mx = 1; } else { *mn = 0; *mx = 2; } }
@@ -338,6 +338,7 @@ static void cfg_adj(int d)
 {
     int *v, mx, mn;
     if (sub == 8) { keyscr = 1; ksel = 0; se_ok(); return; }
+    if (sub == 9) { cfg_fps ^= 1; input_save(); se_cur(); return; }
     if (sub > NCFG - 2) return;
     v = cfgv(sub);
     cfg_range(sub, &mn, &mx);
@@ -394,6 +395,7 @@ static void cfg_render(void)
             const wchar_t *t = i == 5 ? (cfg_pad ? L"켬" : L"끔") : i == 6 ? sz[cfg_pad_size] : al[cfg_pad_alpha];
             text(GW - 24, y + 5, t, C_YEL, T_RIGHT | T_MID | T_SHADOW);
         } else if (i == 8) text(GW - 24, y + 5, L"▶", C_GRAY, T_RIGHT | T_MID | T_SHADOW);
+        else if (i == 9) text(GW - 24, y + 5, cfg_fps ? L"켬" : L"끔", C_YEL, T_RIGHT | T_MID | T_SHADOW);
     }
     text(GW / 2, GH - 18, L"◀ ▶ 바꾸기   뒤로: 닫기", C_GRAY, T_CENTER | T_SHADOW);
 }

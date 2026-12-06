@@ -115,6 +115,8 @@ int  spr_find(SprSet *s, const wchar_t *anim);          /* 없으면 -1 */
 int  spr_ticks(SprSet *s, int ai);                      /* 애니 길이 (틱=50ms) */
 int  spr_frame_at(SprSet *s, int ai, int t, int *done); /* t 틱째의 프레임 */
 void spr_draw(SprSet *s, int ai, int frame, int fx, int fy, int alpha, int flip, u16 flash, int dim);
+void spr_draw_s(SprSet *s, int ai, int frame, int fx, int fy, int scale, int alpha, int flip, u16 flash, int dim);
+void img_draw_sub_s(Img *im, int sx, int sy, int sw, int sh, int x, int y, int scale, int alpha, int flip, u16 flash, int dim);
 void fill(int x, int y, int w, int h, u16 c);
 void blend(int x, int y, int w, int h, u16 c, int a);       /* a 0..256 */
 void box(int x, int y, int w, int h, u16 c);                /* 테두리 */
@@ -196,7 +198,7 @@ typedef struct {
     wchar_t battle_bg[NAMEMAX], map_bg[NAMEMAX], map_bgm[NAMEMAX];
     wchar_t se_ok[NAMEMAX], se_cur[NAMEMAX], se_cancel[NAMEMAX], se_hit[NAMEMAX], se_dmg[NAMEMAX], se_heal[NAMEMAX], se_magic[NAMEMAX];
     wchar_t party[96], money[16];
-    int chara_h, gold0, title_text, battle_side, rpg, orig;
+    int chara_h, gold0, title_text, battle_side, rpg, orig, battle_grid;
     int no_dim;                          /* 말 안 하는 인물 어둡게 안 함 */
     int no_live;                         /* 눈 깜빡임·입 움직임 끔 */
 } GameDef;
@@ -255,7 +257,9 @@ void set_mode(int m);
 extern int cfg_speed, cfg_auto, cfg_bgm, cfg_se, cfg_voice;
 /* 입력 (input.c) */
 enum { KA_UP, KA_DOWN, KA_LEFT, KA_RIGHT, KA_OK, KA_BACK, KA_MENU, KA_AUTO, KA_SKIP, KA_TRI, KA_SQR, NKA };
-extern int keymap[NKA][2], key_capture, key_held_src, cfg_pad, cfg_pad_size, cfg_pad_alpha;
+extern int keymap[NKA][2], key_capture, key_held_src, cfg_pad, cfg_pad_size, cfg_pad_alpha, cfg_fps;
+void nv_release_all(void);
+void fps_frame(void);
 extern const wchar_t *ka_name[NKA];
 void keymap_default(void);
 void input_load(void);

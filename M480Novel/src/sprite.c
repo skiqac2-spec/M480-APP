@@ -88,3 +88,21 @@ void spr_draw(SprSet *s, int ai, int frame, int fx, int fy, int alpha, int flip,
     x = flip ? fx - (a->cw - a->ax) : fx - a->ax;
     img_draw_sub(im, sx, sy, a->cw, a->ch, x, fy - a->ay, alpha, flip, flash, dim);
 }
+
+/* 크기를 바꿔 그리기 (scale 256 = 원래) */
+void spr_draw_s(SprSet *s, int ai, int frame, int fx, int fy, int scale, int alpha, int flip, u16 flash, int dim)
+{
+    SprAnim *a;
+    Img *im;
+    int sx, sy, x;
+    if (!s || ai < 0 || ai >= s->nan) return;
+    a = &s->an[ai];
+    im = img_get(s->dir, a->file, FIT_NONE, 0, 0);
+    if (!im) return;
+    if (frame < 0) frame = 0;
+    if (frame >= a->n) frame = a->n - 1;
+    sx = (frame % a->cols) * a->cw;
+    sy = (frame / a->cols) * a->ch;
+    x = flip ? fx - (a->cw - a->ax) * scale / 256 : fx - a->ax * scale / 256;
+    img_draw_sub_s(im, sx, sy, a->cw, a->ch, x, fy - a->ay * scale / 256, scale, alpha, flip, flash, dim);
+}

@@ -4,7 +4,7 @@
 #include "nv.h"
 
 int key_held_src;                 /* 지금 들어온 키가 '누르고 있는' 키인가 (필드 연속 이동용) */
-int cfg_pad = 0, cfg_pad_size = 1, cfg_pad_alpha = 1;
+int cfg_pad = 0, cfg_pad_size = 1, cfg_pad_alpha = 1, cfg_fps = 0;
 int keymap[NKA][2];
 static const int ka_key[NKA] = { K_UP, K_DOWN, K_LEFT, K_RIGHT, K_OK, K_BACK, K_MENU, K_AUTO, K_SKIP, K_TRI, K_SQR };
 const wchar_t *ka_name[NKA] = { L"위", L"아래", L"왼쪽", L"오른쪽", L"○ 확인 / 조사", L"× 취소", L"메뉴 (START)", L"자동 진행", L"빨리 넘기기", L"△ 기술 / 메뉴", L"□ 도구 / 점프" };
@@ -25,7 +25,7 @@ void input_save(void)
     int n = 0, i;
     void *f;
     in_path(p);
-    n += sprintf(b + n, "pad=%d,%d,%d\r\n", cfg_pad, cfg_pad_size, cfg_pad_alpha);
+    n += sprintf(b + n, "pad=%d,%d,%d\r\nfps=%d\r\n", cfg_pad, cfg_pad_size, cfg_pad_alpha, cfg_fps);
     for (i = 0; i < NKA; i++) n += sprintf(b + n, "key%d=%d,%d\r\n", i, keymap[i][0], keymap[i][1]);
     f = plat_fcreate(p);
     if (f) { plat_fwrite(f, b, n); plat_fclose(f); }
@@ -47,6 +47,7 @@ void input_load(void)
     for (s = b; *s;) {
         int a, c, d, k;
         if (sscanf(s, "pad=%d,%d,%d", &a, &c, &d) == 3) { cfg_pad = a & 1; cfg_pad_size = c < 0 ? 0 : c > 2 ? 2 : c; cfg_pad_alpha = d < 0 ? 0 : d > 2 ? 2 : d; }
+        else if (sscanf(s, "fps=%d", &a) == 1) cfg_fps = a & 1;
         else if (sscanf(s, "key%d=%d,%d", &k, &a, &c) == 3 && k >= 0 && k < NKA) { keymap[k][0] = a; keymap[k][1] = c; }
         while (*s && *s != '\n') s++;
         if (*s) s++;
@@ -207,7 +208,7 @@ void pad_render(void)
         }
     }
     if (pad_dir) {
-        int ox = pad_dir == 3 ? -r * 6 / 10 : pad_dir == 4 ? r * 6 / 10 : 0, oy = pad_dir == 1 ? -r * 6 / 10 : pad_dir == 2 ? r * 6 / 10 : 0;
+        int ox = pad_dir & 4 ? -r * 6 / 10 : pad_dir & 8 ? r * 6 / 10 : 0, oy = pad_dir & 1 ? -r * 6 / 10 : pad_dir & 2 ? r * 6 / 10 : 0;
         disc_blend(pad_dx + ox, pad_dy + oy, w + 1, RGB565(255, 255, 255), 90);
     }
     /* △○×□ */
@@ -235,9 +236,14 @@ static int pad_hit(int x, int y)
     pad_layout();
     dx = x - pad_dx; dy = y - pad_dy;
     if (dx * dx + dy * dy <= (pad_dr + 10) * (pad_dr + 10)) {
-        if (dx * dx + dy * dy < (pad_dr / 5) * (pad_dr / 5)) return -1;
-        if (dx * dx >= dy * dy) return dx < 0 ? 3 : 4;
-        return dy < 0 ? 1 : 2;
+        extern int mode;
+        int m = 0, ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+        if (dx * dx + dy * dy < (pad_dr / 5) * (pad_dr / 5)) return -1;   /* 가운데 */
+        if (mode == M_FIELD) {                     /* 필드: 8방향 (대각선은 두 방향을 같이) */
+            if (ax * 10 > ay * 4) m |= dx < 0 ? 4 : 8;
+            if (ay * 10 > ax * 4) m |= dy < 0 ? 1 : 2;
+        } else m = ax >= ay ? (dx < 0 ? 4 : 8) : (dy < 0 ? 1 : 2);
+        return 100 + m;
     }
     for (i = 0; i < 4; i++) {                      /* 마름모: 가장 가까운 단추 */
         int d = (x - pad_bx[i]) * (x - pad_bx[i]) + (y - pad_by[i]) * (y - pad_by[i]);
@@ -249,15 +255,16 @@ static int pad_hit(int x, int y)
         if (x >= pad_bx[i] - 20 && x < pad_bx[i] + 20 && y >= pad_by[i] - 22 && y < pad_by[i] + 10) return 10 + i;
     return 0;
 }
-static const int dir_k[5] = { 0, K_UP, K_DOWN, K_LEFT, K_RIGHT };
-static void pad_set_dir(int d)
+static void pad_set_dir(int m)            /* m: 위1 아래2 왼4 오른8 */
 {
-    if (d == pad_dir) return;
-    if (pad_dir) nv_keyup(dir_k[pad_dir]);
-    pad_dir = d;
-    pad_rep = 0;
-    if (d) { key_held_src = 1; nv_key(dir_k[d]); key_held_src = 0; }
+    static const int bk[4] = { K_UP, K_DOWN, K_LEFT, K_RIGHT };
+    int i, old = pad_dir;
+    if (m == pad_dir) return;
+    pad_dir = m; pad_rep = 0;
+    for (i = 0; i < 4; i++) if ((old >> i & 1) && !(m >> i & 1)) nv_keyup(bk[i]);
+    for (i = 0; i < 4; i++) if (!(old >> i & 1) && (m >> i & 1)) { key_held_src = 1; nv_key(bk[i]); key_held_src = 0; }
 }
+static int dir_key(int m) { return m & 1 ? K_UP : m & 2 ? K_DOWN : m & 4 ? K_LEFT : m & 8 ? K_RIGHT : 0; }
 
 /* 플랫폼 -> 엔진: 터치. ph 0 = 닿음, 1 = 움직임, 2 = 뗌 */
 void nv_touch(int x, int y, int ph)
@@ -266,7 +273,7 @@ void nv_touch(int x, int y, int ph)
         int h = pad_hit(x, y);
         touch_on = 1; tx0 = tx1 = x; ty0 = ty1 = y;
         touch_pad = h != 0;
-        if (h >= 1 && h <= 4) pad_set_dir(h);
+        if (h >= 100) pad_set_dir(h - 100);
         else if (h >= 10) { pad_btn = h - 10; nv_key(pad_k[pad_btn]); }
         return;
     }
@@ -275,7 +282,7 @@ void nv_touch(int x, int y, int ph)
         tx1 = x; ty1 = y;
         if (touch_pad && pad_btn < 0) {               /* 십자키 위에서 미끄러지면 방향 바꿈 */
             int h = pad_hit(x, y);
-            if (h >= 1 && h <= 4) pad_set_dir(h);
+            if (h >= 100) pad_set_dir(h - 100);
             else if (h == -1) pad_set_dir(0);
         }
         return;
@@ -291,21 +298,31 @@ void nv_touch(int x, int y, int ph)
         else nv_tap(x, y);
     }
 }
-/* 매 25ms: 십자키 반복(메뉴용), 물리 키 떼기 확인 */
+/* 매 25ms: 십자키 반복(메뉴용) */
 int input_tick(void)
 {
     extern int mode;
     int r = 0;
     if (pad_dir && mode != M_FIELD) {
         pad_rep++;
-        if (pad_rep > 14 && (pad_rep - 14) % 5 == 0) { nv_key(dir_k[pad_dir]); r = 1; }
+        if (pad_rep > 14 && (pad_rep - 14) % 5 == 0) { nv_key(dir_key(pad_dir)); r = 1; }
     }
-    if (held_vk && plat_ms() - held_t > 700 && !plat_keydown(held_vk)) {
-        int k = held_k;
-        held_vk = 0;
-        nv_keyup(k);
-    }
-    if (held_vk && plat_keydown(held_vk)) held_t = plat_ms();
     return r;
+}
+/* 앱이 뒤로 갔을 때: 누르고 있던 것 모두 뗌 */
+void nv_release_all(void)
+{
+    int k;
+    for (k = K_UP; k <= K_RIGHT; k++) nv_keyup(k);
+    pad_dir = 0; pad_btn = -1; touch_on = 0; held_vk = 0;
+}
+/* 초당 그림 수 (설정에서 켜면 오른쪽 위에 표시) */
+void fps_frame(void)
+{
+    static u32 t0; static int n, fps;
+    u32 t = plat_ms();
+    n++;
+    if (t - t0 >= 1000) { fps = n * 1000 / (int)(t - t0 ? t - t0 : 1); n = 0; t0 = t; }
+    if (cfg_fps) { wchar_t b[16]; w_fmt(b, 16, L"%d fps", fps); blend(GW - 44, 0, 44, 14, C_BLACK, 160); text(GW - 3, 1, b, C_YEL, T_RIGHT); }
 }
 int pad_active(void) { return pad_dir || pad_btn >= 0; }

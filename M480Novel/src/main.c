@@ -281,6 +281,7 @@ void nv_render(void)
     default: ui_render(); break;
     }
     pad_render();
+    fps_frame();
     if (err_show) {
         int st[3], ln[3], n, i;
         n = wrap_text(err_msg, GW - 12, 0, st, ln, 2);
