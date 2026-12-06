@@ -365,7 +365,7 @@ static void keys_render(void)
             text(GW - 22, y + 2, t, key_capture == i ? C_ORANGE : C_YEL, T_RIGHT | T_SHADOW);
         } else text(22, y + 2, L"처음 상태로 되돌리기", C_WHITE, T_SHADOW);
     }
-    text(GW / 2, GH - 30, key_capture >= 0 ? L"화면을 누르면 취소" : L"항목을 누르고 쓸 키를 누르세요", C_GRAY, T_CENTER | T_SHADOW);
+    text(GW / 2, 36 + (NKA + 1) * 24 + 4, key_capture >= 0 ? L"화면을 누르면 취소" : L"항목을 누르고 쓸 키를 누르세요", C_GRAY, T_CENTER | T_SHADOW);
 }
 static void keys_ok(void)
 {
@@ -378,7 +378,7 @@ static void cfg_render(void)
     draw_under(ret_mode);
     blend(0, 0, GW, GH, C_BLACK, 120);
     if (keyscr) { keys_render(); return; }
-    win(8, 8, GW - 16, NCFG * CFG_ROW + 14);
+    win(8, 6, GW - 16, NCFG * CFG_ROW + 22);
     for (i = 0; i < NCFG; i++) {
         int y = 16 + i * CFG_ROW;
         if (i == sub) win_sel(12, y, GW - 24, CFG_ROW - 3);
