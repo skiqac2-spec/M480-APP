@@ -72,6 +72,9 @@ static void g_walk_to(int u, int c, int r)
     gwalk_n = n;
     for (i = 0; i < n; i++) { gwx[i] = st[n - 1 - i] % GN; gwy[i] = st[n - 1 - i] / GN; }
     gwalk_who = u; gwalk_i = 0; gwalk_t = 0;
+#ifdef RPGDBG
+    fprintf(stderr, "GWALK u%d n%d phase%d\n", u, n, phase);
+#endif
     if (n) {
         Actor *a = u < 10 ? &pa[u] : &ea[u - 10];
         int x0, y0, x1, y1;
