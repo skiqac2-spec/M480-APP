@@ -93,6 +93,7 @@ static void cb_game(const wchar_t *sec, const wchar_t *k, wchar_t *v, int line, 
     else if (K(k, L"이름색", NULL)) ui_name = parse_color(v);
     else if (K(k, L"강조색", NULL)) ui_hi = parse_color(v);
     else if (K(k, L"타이틀글자", NULL)) G.title_text = !w_eq(v, L"끔");
+    else if (K(k, L"바로시작", NULL)) { }                  /* main.c 가 읽음 */
     else if (K(k, L"결정음", NULL)) w_cpy(G.se_ok, v, NAMEMAX);
     else if (K(k, L"커서음", NULL)) w_cpy(G.se_cur, v, NAMEMAX);
     else if (K(k, L"취소음", NULL)) w_cpy(G.se_cancel, v, NAMEMAX);

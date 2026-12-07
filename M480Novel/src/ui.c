@@ -189,9 +189,12 @@ static int any_save(void)
 static const wchar_t *tmenu[6];
 static int tact[6], ntm;
 enum { TA_NEW, TA_LOAD, TA_CFG, TA_GAMES, TA_QUIT };
+static int tphase;            /* 원작식 타이틀: 0 PRESS START, 1 메뉴 */
+static int tlogo(void) { return G.title_text; }      /* 새 타이틀 화면 (밝은 배경 + 제목 글자 + PRESS START) */
 void ui_title_enter(void)
 {
     ntm = 0;
+    tphase = tlogo() ? 0 : 1;
     tmenu[ntm] = L"처음부터"; tact[ntm++] = TA_NEW;
     if (any_save()) { tmenu[ntm] = L"이어하기"; tact[ntm++] = TA_LOAD; }
     tmenu[ntm] = L"설정"; tact[ntm++] = TA_CFG;
@@ -239,10 +242,44 @@ static void title_do(int i)
 }
 static int tmenu_x(void) { return GW / 2 - 60; }
 static int tmenu_y(void) { return GH - 26 - ntm * 20 - 20; }
+/* 원작 타이틀처럼: 밝은 하늘 배경 + 가운데 로고 + 아래 메뉴 막대 */
+#define TM_W 150
+#define TM_H 21
+static int tm_y0(void) { return 168 + (5 - ntm) * TM_H / 2; }
 static void title_render(void)
 {
     Img *b = G.title_bg[0] ? img_get(L"bg", G.title_bg, FIT_COVER, GW, GH) : NULL;
     if (b) img_draw(b, 0, 0, 0, 256); else gradient();
+    if (tlogo()) {
+        int i, y0 = tm_y0();
+        blend(0, 0, GW, GH, C_WHITE, 40);                         /* 밝고 부드럽게 */
+        {   /* 제목: 엔진 글꼴로 직접 (보랏빛 띠 + 흰 글자) */
+            int st[3], ln[3], n = wrap_text(G.title, GW - 40, T_BIG, st, ln, 3), k, bob = (tickn >> 2) % 16, ty;
+            bob = (bob < 8 ? bob : 15 - bob) / 3;
+            ty = 52 - n * 14 + bob;
+            blend(0, ty - 10, GW, n * 30 + 20, RGB565(70, 30, 120), 150);
+            fill(0, ty - 10, GW, 1, RGB565(230, 200, 255)); fill(0, ty + n * 30 + 9, GW, 1, RGB565(230, 200, 255));
+            for (k = 0; k < n; k++) textn(GW / 2 - plat_text_w(G.title + st[k], ln[k], T_BIG) / 2, ty + k * 30, G.title + st[k], ln[k], C_WHITE, T_BIG | T_SHADOW);
+        }
+        if (tphase == 0) {
+            if ((tickn >> 3) & 1) {
+                blend(GW / 2 - 90, 200, 180, 22, RGB565(40, 10, 70), 120);
+                text(GW / 2, 203, L"PRESS START BUTTON", C_WHITE, T_CENTER | T_SHADOW);
+            }
+            text(GW / 2, 232, L"화면을 누르거나 아무 버튼이나 누르세요", RGB565(60, 30, 90), T_CENTER);
+            return;
+        }
+        for (i = 0; i < ntm; i++) {
+            int y = y0 + i * TM_H, on = i == sel;
+            blend(GW / 2 - TM_W / 2, y, TM_W, TM_H - 3, on ? RGB565(150, 70, 220) : RGB565(40, 20, 70), on ? 210 : 140);
+            if (on) {
+                box(GW / 2 - TM_W / 2, y, TM_W, TM_H - 3, RGB565(240, 200, 255));
+                text(GW / 2 - TM_W / 2 + 8, y + 2, L"\x25B6", C_WHITE, 0);
+            }
+            text(GW / 2, y + 2, tmenu[i], on ? C_WHITE : RGB565(220, 210, 235), T_CENTER | T_SHADOW);
+        }
+        return;
+    }
     if (G.title_text) {
         int st[3], ln[3], n = wrap_text(G.title, GW - 20, T_BIG, st, ln, 3), i;
         for (i = 0; i < n; i++) textn(GW / 2 - plat_text_w(G.title + st[i], ln[i], T_BIG) / 2, GH / 5 + i * 28, G.title + st[i], ln[i], C_WHITE, T_BIG | T_SHADOW);
@@ -859,6 +896,7 @@ void ui_key(int k)
     if (msgt > 0 && (k == K_OK || k == K_BACK) && mode != M_SHOP && mode != M_ITEMS && mode != M_SAVELOAD) { msgt = 0; return; }
     switch (mode) {
     case M_TITLE:
+        if (tphase == 0) { tphase = 1; se_ok(); break; }
         if (k == K_UP) { sel = (sel + ntm - 1) % ntm; se_cur(); }
         else if (k == K_DOWN) { sel = (sel + 1) % ntm; se_cur(); }
         else if (k == K_OK || k == K_SOFTR) title_do(sel);
@@ -958,6 +996,15 @@ void ui_tap(int x, int y)
     if (msgt > 0 && mode != M_SHOP && mode != M_ITEMS && mode != M_SAVELOAD) { msgt = 0; return; }
     switch (mode) {
     case M_TITLE:
+        if (tphase == 0) { tphase = 1; se_ok(); break; }
+        if (tlogo()) {
+            int y0 = tm_y0();
+            if (x >= GW / 2 - TM_W / 2 - 8 && x < GW / 2 + TM_W / 2 + 8 && y >= y0 - 3 && y < y0 + ntm * TM_H + 3) {
+                i = (y - y0) / TM_H; if (i < 0) i = 0; if (i >= ntm) i = ntm - 1;
+                if (i == sel) title_do(i); else { sel = i; se_cur(); }
+            }
+            break;
+        }
         i = menu_hit(tmenu_x(), tmenu_y(), 120, ntm, 0, x, y);
         if (i >= 0) { sel = i; title_do(i); }
         break;

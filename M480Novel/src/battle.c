@@ -291,7 +291,22 @@ int battle_force_tf;
 int battle_first;
 static int b_hits;              /* 누가 누구를 친 횟수 (막힌 전투 알아채기) */                 /* 필드에서: 1 선제공격(우리가 먼저 침) 2 기습(적이 먼저 침) */
 static int first_kind;
+/* 전투 돌입: 먼저 '로딩' 화면을 한 번 보여 준 뒤 다음 틱에 실제로 준비 (그림 불러오느라 멈춘 것처럼 보이지 않게) */
+static int bload;                                    /* >0: 로딩 화면 중 */
+static wchar_t bl_list[200], bl_bg[NAMEMAX], bl_bgm[NAMEMAX];
+static int bl_boss, bl_noesc;
+static void battle_start_real(const wchar_t *list, int isboss, const wchar_t *bg, int noescape, const wchar_t *bgm);
 void battle_start(const wchar_t *list, int isboss, const wchar_t *bg, int noescape, const wchar_t *bgm)
+{
+    w_cpy(bl_list, list ? list : L"", 200);
+    w_cpy(bl_bg, bg ? bg : L"", NAMEMAX);
+    w_cpy(bl_bgm, bgm ? bgm : L"", NAMEMAX);
+    bl_boss = isboss; bl_noesc = noescape;
+    bload = 3;
+    se_ok();
+    set_mode(M_BATTLE);
+}
+static void battle_start_real(const wchar_t *list, int isboss, const wchar_t *bg, int noescape, const wchar_t *bgm)
 {
     wchar_t l[200], *p[MAXE];
     int n, i, j;
@@ -860,6 +875,7 @@ static void move_e(int d)
 }
 void battle_key(int k)
 {
+    if (bload) return;
     if (grid && g_key(k)) return;
     if (k == K_SOFTR) k = K_OK;
     if (k == K_SOFTL) k = K_BACK;
@@ -963,6 +979,7 @@ static int sk_tap(int x, int y)
 }
 void battle_tap(int x, int y)
 {
+    if (bload) return;
     int i;
     if (grid) { g_tap(x, y); return; }
     if (phase == P_MSG) { mtimer = 0; return; }
@@ -1072,6 +1089,10 @@ static void side_tick(void)
 
 int battle_tick(void)
 {
+    if (bload) {
+        if (--bload == 0) battle_start_real(bl_list, bl_boss, bl_bg[0] ? bl_bg : NULL, bl_noesc, bl_bgm[0] ? bl_bgm : NULL);
+        return 1;
+    }
     int i, r = 0;
     if (side) { side_tick(); r = 1; }
     if (grid) { g_tick(); r = 1; }
@@ -1379,8 +1400,20 @@ static void battle_render_side(void)
     }
     side_status(CMDX + CMDW + 2, y, GW - CMDW - 10, GH - y - 4);
 }
+static void bload_render(void)
+{
+    Img *nl = ui_img(L"nowloading");
+    int k = 3 - bload, y, i;
+    if (k == 1) blend(0, 0, GW, GH, C_WHITE, 200);                   /* 번쩍 */
+    else blend(0, 0, GW, GH, RGB565(20, 6, 40), 170);
+    for (y = 0; y < 6; y++) blend(0, GH / 2 - 30 + y * 10 - k * 6, GW, 4, RGB565(200, 120, 255), 90);   /* 가로 줄무늬 */
+    text(GW / 2, GH / 2 - 14, L"ENCOUNT!", C_WHITE, T_CENTER | T_BIG | T_SHADOW);
+    if (nl) img_draw(nl, GW - nl->w - 6, GH - nl->h - 6, 0, 256);
+    for (i = 0; i < 3; i++) fill(GW / 2 - 14 + i * 12, GH / 2 + 20, 6, 6, i <= k ? C_WHITE : RGB565(120, 90, 160));
+}
 void battle_render(void)
 {
+    if (bload) { bload_render(); return; }
     if (grid) { g_render(); return; }
     if (side) { battle_render_side(); return; }
     battle_render_fp();

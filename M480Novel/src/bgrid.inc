@@ -809,6 +809,7 @@ static int g_tap(int x, int y)
 int battle_autokey(void)
 {
     int i;
+    if (bload) return -1;
     if (!grid) return K_OK;
     if (phase == P_GCMD) {
         if (!gacted) for (i = 0; i < nen; i++) if (en[i].alive && g_cheb(actor, 10 + i) <= 1) { plan[actor].kind = A_ATK; plan[actor].tgt = i; g_exec_plan(); return -1; }

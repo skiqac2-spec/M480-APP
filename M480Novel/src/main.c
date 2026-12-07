@@ -17,6 +17,7 @@ static int quit;
 static wchar_t gdir[MAXGAMES][260], gtitle[MAXGAMES][64];
 static int ngames, gsel;
 
+static int read_title_direct;
 static void read_title(const wchar_t *dir, wchar_t *out)
 {
     wchar_t p[300], *t, *s;
@@ -33,13 +34,16 @@ static void read_title(const wchar_t *dir, wchar_t *out)
         if (w_starts(l, L"제목")) {
             wchar_t *q = wcschr(l, '=');
             if (q) w_cpy(out, w_trim(q + 1), 64);
-            break;
+        } else if (w_starts(l, L"바로시작")) {          /* 게임 고르기 화면 없이 이 게임으로 바로 시작 */
+            wchar_t *q = wcschr(l, '=');
+            if (q && (w_eq(w_trim(q + 1), L"켬") || w_eq(w_trim(q + 1), L"1"))) read_title_direct = 1;
         }
         s = e;
     }
     free(t);
 }
 static wchar_t scan_base[260];
+static int gdirect = -1;
 static void add_game(const wchar_t *name, void *u)
 {
     wchar_t d[260], p[300];
@@ -50,7 +54,9 @@ static void add_game(const wchar_t *name, void *u)
     w_cpy(p, d, 300); w_cat(p, L"game.txt", 300);
     if (!plat_fstat(p, &a, &b)) return;
     w_cpy(gdir[ngames], d, 260);
+    read_title_direct = 0;
     read_title(d, gtitle[ngames]);
+    if (read_title_direct && gdirect < 0) gdirect = ngames;
     if (!gtitle[ngames][0]) w_cpy(gtitle[ngames], name, 64);
     ngames++;
 }
@@ -211,6 +217,7 @@ void nv_init(int w, int h, u16 *fb, unsigned seed)
         if (!w_ieq(b, ex)) scan(b);
     }
     if (ngames == 1) load_game(0);
+    else if (gdirect >= 0) load_game(gdirect);      /* 원작처럼 바로 그 게임 타이틀로 (다른 게임은 타이틀 메뉴에서) */
     else mode = M_SELECT;
 }
 int nv_wants_quit(void) { return quit; }

@@ -317,7 +317,11 @@ static void compose(void)
     if (bgname[0] && !w_eq(bgname, L"검정") && !w_eq(bgname, L"없음")) b = img_get(L"bg", bgname, FIT_COVER, GW, GH);
     if (b) img_draw(b, 0, 0, 0, 256);
     else if (bgname[0] && w_eq(bgname, L"흰색")) fill(0, 0, GW, GH, C_WHITE);
-    else fill(0, 0, GW, GH, C_BLACK);
+    else {                                          /* 검은 화면 대신: 어두운 보랏빛 바탕 (장면 사이 로딩 느낌) */
+        int y;
+        for (y = 0; y < GH; y++) fill(0, y, GW, 1, RGB565(6 + y / 40, 3 + y / 80, 16 + y / 14));
+        for (y = 0; y < 5; y++) blend(0, GH / 2 - 40 + y * 18, GW, 2, RGB565(150, 90, 220), 26);
+    }
     for (i = 0; i < 4; i++) if (sl[i].on && speaker[0] && w_eq(sl[i].name, speaker)) any_speaker = 1;
     for (i = 0; i < 4; i++) {
         Img *c;
@@ -953,6 +957,15 @@ void vn_render(void)
     int i, by = box_y(), bh = LPP * line_h + 14;
     vn_scene_render();
     if (vn_hide) return;
+    if (!bgname[0] || w_eq(bgname, L"검정")) {       /* 장면 사이: 'Now Loading' 이 숨쉬듯 */
+        int any = 0;
+        Img *nl = ui_img(L"nowloading");
+        for (i = 0; i < 4; i++) any |= sl[i].on;
+        if (!any && nl) {
+            int ph = tickn % 40, a = 120 + (ph < 20 ? ph : 40 - ph) * 6;
+            img_draw(nl, GW - nl->w - 6, 6, 0, a > 255 ? 255 : a);
+        }
+    }
     /* 작은 단추들 */
     if (wstate == W_TEXT || wstate == W_CHOICE) {
         for (i = 0; i < NTB; i++) {
