@@ -278,7 +278,11 @@ static int exec(Rule *r)
     case 5: sub_add(r->v1); return 0;
     case 6: return 0;                                 /* 시스템 변수 (연출용) */
     case 8: fset(4500 + r->v1, 1); return 0;          /* 던전 진행 플래그 */
-    case 9: pend_move = r->v1; { extern void rpg_auto_mark_done(int); rpg_auto_mark_done(cur_dun); } return 0;
+    case 9: pend_move = r->v1;
+#ifdef RPGDBG
+        { extern void rpg_auto_mark_done(int); rpg_auto_mark_done(cur_dun); }
+#endif
+        return 0;
     case 10: pend_dun = r->v1; return 0;              /* 던전으로 바로 이동 */
     case 11: start_battle(r->v1, 1); return 1;
     case 12: fset(r->v1, r->v2); return 0;
@@ -343,7 +347,9 @@ static void play_event(int e)
 #ifdef RPGDBG
     fprintf(stderr, "EVENT %d\n", e);
 #endif
+#ifdef RPGDBG
     { extern void rpg_auto_reset(void); rpg_auto_reset(); }
+#endif
     if (e >= MAXEV || !evtitle[e]) return;          /* 스크립트 없는 진행 번호: 표시만 */
     f[0] = 'e'; f[1] = (wchar_t)('0' + e / 1000 % 10); f[2] = (wchar_t)('0' + e / 100 % 10);
     f[3] = (wchar_t)('0' + e / 10 % 10); f[4] = (wchar_t)('0' + e % 10); f[5] = 0;
