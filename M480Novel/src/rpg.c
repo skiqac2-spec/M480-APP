@@ -5,7 +5,7 @@
 #include <string.h>
 
 /* ---------- 데이터 ---------- */
-typedef struct { short ctx, ct; int a, b; short c1t; int c1v; short c1f; short c2t; int c2v; short c2f; short act; int v1, v2; } Rule;
+typedef struct { short ctx, ct; int a, b; short c1t; int c1v; short c1f; short c2t; int c2v; short c2f; short act; int v1, v2; int bat; } Rule;   /* bat: 전투 뒤 규칙 묶음의 전투 번호 */
 static Rule *rules;
 static int nrules;
 #define MAXEV 1000
@@ -35,6 +35,7 @@ typedef struct {
     u8 app[8];
     int cont, gold_dummy;
     short goods[1200];         /* gid 별 개수 (11000 미만 -> 압축 색인) */
+    u8 share[5];               /* 대륙별 쉐어 % (1..4) — 원작: 던전 클리어·정보 수집으로 오르내림 */
 } RpgState;
 static RpgState R;
 #define RMAGIC 0x31475052   /* RPG1 */
@@ -99,6 +100,15 @@ static int rpg_load(void)
             rules[nrules].c1t = (short)v[4]; rules[nrules].c1v = v[5]; rules[nrules].c1f = (short)v[6];
             rules[nrules].c2t = (short)v[7]; rules[nrules].c2v = v[8]; rules[nrules].c2f = (short)v[9];
             rules[nrules].act = (short)v[10]; rules[nrules].v1 = v[11]; rules[nrules].v2 = v[12];
+            {   /* 전투 뒤(3001/3011/3012) 규칙 중 전투 번호가 없는 줄은 바로 위 전투 규칙에 묶음 (원작 표 순서) */
+                static int lastbat;
+                Rule *r0 = &rules[nrules];
+                r0->bat = 0;
+                if (r0->ctx == 3001 || r0->ctx == 3011 || r0->ctx == 3012) {
+                    if (r0->ct == 300) lastbat = r0->a;
+                    else if (r0->ct == 13) r0->bat = lastbat;
+                } else lastbat = 0;
+            }
             nrules++;
         }
         free(txt);
@@ -172,6 +182,7 @@ static int hdr_ok, hdr_ctx;
 typedef struct { short ctx[4]; short nctx; short idx; } Scan;
 static Scan stk[8];
 static int nstk;
+static int in_ending;           /* 엔딩 이벤트 진행 중 */
 static int waiting;          /* 1: 이벤트/전투 끝나기를 기다림 */
 static int pend_move = -1;
 static int pend_dun;   /* 이동 액션 (대륙 번호) */
@@ -197,6 +208,19 @@ static int wp_sym = -1;                       /* 누른 적 (가까이 가면 �
 static void face_to(int dx, int dy);
 static int iabs_(int v) { return v < 0 ? -v : v; }
 
+/* ---------- 쉐어 ---------- */
+static void share_init(void) { int c; if (!R.share[1] && !R.share[2] && !R.share[3] && !R.share[4]) for (c = 1; c <= 4; c++) R.share[c] = 25; }
+static void share_add(int c, int d, int others)
+{
+    int k;
+    share_init();
+    if (c < 1 || c > 4) return;
+    { int v = R.share[c] + d; R.share[c] = (u8)(v > 100 ? 100 : v < 0 ? 0 : v); }
+    if (others) for (k = 1; k <= 4; k++) if (k != c) { int v = R.share[k] - others; R.share[k] = (u8)(v < 5 ? (R.share[k] < 5 ? R.share[k] : 5) : v); }
+}
+static int share_of(int c) { share_init(); return c >= 1 && c <= 4 ? R.share[c] : 0; }
+/* 13번 조건: 대륙 상태 (1 = 쉐어 30% 이상 지킴, -1 = 못 지킴). 1(플라네튠)과 8 은 이야기 진행용으로 늘 지킴 */
+static int cont_state(int c) { if (c == 1 || c == 8 || c < 1 || c > 4) return 1; return share_of(c) >= 30 ? 1 : -1; }
 static int cond(int t, int v)
 {
     switch (t) {
@@ -217,8 +241,9 @@ static int match(Rule *r, Scan *s)
     /* 동작 없는 규칙 = 바로 뒤 규칙들의 조건 머리 */
     if (r->ct == 0 && r->a == 0 && r->ctx == hdr_ctx && hdr_ctx) { if (!hdr_ok) return 0; }
     ok = match1(r, s);
+    if (ok && r->bat && r->bat != last_battle) ok = 0;
     /* 던전 안 이벤트는 한 번만 (원작은 진행 번호로 막힘) */
-    if (ok && (r->act == 4 || r->act == 7) && (r->ctx == 2011 || r->ctx == 2012 || r->ctx == 2032 || r->ctx == 2099 || r->ctx == 3011 || r->ctx == 3012 || r->ctx == 3001) && fget(3000 + r->v1)) ok = 0;
+    if (ok && (r->act == 4 || r->act == 7) && (r->ctx == 2011 || r->ctx == 2012 || r->ctx == 2032 || r->ctx == 2099 || r->ctx == 3011 || r->ctx == 3012 || r->ctx == 3001 || r->ctx == 201 || r->ctx == 202) && fget(3000 + r->v1)) ok = 0;
     /* 정보수집의 '진행 플래그' 머리는 무시 (원작 표에 뒤 장 플래그가 섞여 있어 막힘) */
     if (r->act == 0 && r->ctx == 1011 && r->ct == 2) { hdr_ctx = 0; return 0; }
     if (r->act == 0) { hdr_ok = ok; hdr_ctx = r->ctx; return 0; }
@@ -232,13 +257,19 @@ static int match1(Rule *r, Scan *s)
     case 9: if (r->a != R.cont) return 0; break;
     case 11: if (r->a != cur_dun) return 0; break;
     case 300: if (r->a != last_battle) return 0; break;
+    case 6: if (share_of(r->b) < r->a) return 0; break;            /* 대륙 b 쉐어 a% 이상 */
+    case 13: if (cont_state(r->a) != (r->b > 0 ? 1 : -1)) return 0; break;
     case 0: break;
     default: return 0;
     }
     if (r->c1t == 201) { if (cond(201, r->c1v) != (r->c1f ? 0 : 1)) return 0; }
-    else if (r->c1t == 9) { if (!cond(9, r->c1v)) return 0; }      /* '지금 대륙이 N' (세 번째 값은 안 씀) */
+    else if (r->c1t == 9) { if (!cond(9, r->c1v)) return 0; }
+    else if (r->c1t == 6) { if (share_of(r->c1f) < r->c1v) return 0; }
+    else if (r->c1t == 13) { if (cont_state(r->c1v) != (r->c1f > 0 ? 1 : -1)) return 0; }      /* '지금 대륙이 N' (세 번째 값은 안 씀) */
     else if (r->c1t && cond(r->c1t, r->c1v) != (r->c1f ? 1 : 0)) return 0;
     if (r->c2t == 202 || r->c2t == 201) { if (!cond(r->c2t, r->c2v)) return 0; }
+    else if (r->c2t == 6) { if (share_of(r->c2f) < r->c2v) return 0; }
+    else if (r->c2t == 13) { if (cont_state(r->c2v) != (r->c2f > 0 ? 1 : -1)) return 0; }
     else if (r->c2t && cond(r->c2t, r->c2v) != (r->c2f > 0 ? 1 : 0)) return 0;
     return 1;
 }
@@ -286,7 +317,7 @@ static int exec(Rule *r)
     case 10: pend_dun = r->v1; return 0;              /* 던전으로 바로 이동 */
     case 11: start_battle(r->v1, 1); return 1;
     case 12: fset(r->v1, r->v2); return 0;
-    case 13: rpg_on = 0; ui_ending(); return 1;
+    case 13: if (in_ending) return 0; in_ending = 1; nstk = 0; push_scan(201, 202, 0, 0); return 0;   /* 엔딩 이벤트들(201)을 차례로 본 뒤 끝 */
     }
     return 0;
 }
@@ -308,6 +339,7 @@ static void run_rules(void)
         if (!found && s->idx >= nrules) nstk--;
     }
     if (waiting) return;
+    if (in_ending) { in_ending = 0; rpg_on = 0; ui_ending(); return; }   /* 엔딩 이벤트를 다 봄: 스태프롤 */
     /* 쌓인 검사가 다 끝나면 '이벤트 뒤' 규칙(3012)을 한 번 더 본다 (이벤트 연쇄) */
     if (!idle_post) {
         idle_post = 1;
@@ -430,6 +462,7 @@ void rpg_battle_done(int won)
     if (won && sym_put) { R.putgot[sym_put] = 1; }
     sym_put = 0;
     if (cur_dun && last_battle && (last_battle == dun[cur_dun].boss || last_battle == dun[cur_dun].sym)) {
+        { int c0 = R.dcont[cur_dun] ? R.dcont[cur_dun] : R.cont; share_add(c0, R.dclear[cur_dun] ? 3 : 6, 1); }
         if (R.dclear[cur_dun] < 250) R.dclear[cur_dun]++;
         push_scan(2099, 0, 0, 0);
     }
@@ -539,6 +572,7 @@ static void wkey(int k)
         } else if (wm == WM_INFO && nwlist) {
             int p = wlist[wsel];
             se_ok();
+            if (!fget(3000 + p)) share_add(infocont[p] > 0 ? infocont[p] : R.cont, 1, 0);
             fset(3000 + p, 1);
             wview = p; wm = WM_INFOVIEW;
         } else if (wm == WM_DUN && nwlist) {
@@ -572,6 +606,18 @@ static void wrender(void)
             win(4, 4, GW - 8, 26);
             text(GW / 2, 8, cont_name(R.cont), ui_name, T_CENTER | T_MID | T_SHADOW);
             if (S.nparty) { w_fmt(t, 64, L"%d%s", S.gold, G.money); text(GW - 12, 10, t, C_YEL, T_RIGHT | T_SHADOW); }
+        }
+    }
+    if (wm == WM_TOP) {               /* 대륙별 쉐어 (오른쪽, 얼굴판 아래) */
+        int c, y0 = 166;
+        blend(218, y0 - 2, 96, 4 * 15 + 18, C_BLACK, 140);
+        text(266, y0, L"쉐어", C_YEL, T_CENTER | T_SHADOW);
+        for (c = 1; c <= 4; c++) {
+            wchar_t t2[16];
+            int y = y0 + 16 + (c - 1) * 15, sh = share_of(c);
+            text(222, y, cont_name(c), c == R.cont ? C_YEL : C_WHITE, T_SHADOW);
+            w_fmt(t2, 16, L"%d%%", sh);
+            text(310, y, t2, sh >= 40 ? C_GREEN : sh >= 30 ? C_WHITE : C_RED, T_RIGHT | T_SHADOW);
         }
     }
     if (wm == WM_TOP) {
@@ -945,6 +991,7 @@ static void give_put(int id)
     if (is_goal(put[id].kind)) {     /* 목적지: 던전 클리어 */
         fsay(L"목적지에 도착했다! (던전 클리어)");
         se_ok();
+        { int c0 = R.dcont[cur_dun] ? R.dcont[cur_dun] : R.cont; share_add(c0, R.dclear[cur_dun] ? 3 : 6, 1); }
         if (R.dclear[cur_dun] < 250) R.dclear[cur_dun]++;
         push_scan(2032, 2099, 0, 0);
         run_rules();
