@@ -288,6 +288,8 @@ static void layout_side(void)
 }
 
 int battle_force_tf;
+int battle_first;                 /* 필드에서: 1 선제공격(우리가 먼저 침) 2 기습(적이 먼저 침) */
+static int first_kind;
 void battle_start(const wchar_t *list, int isboss, const wchar_t *bg, int noescape, const wchar_t *bgm)
 {
     wchar_t l[200], *p[MAXE];
@@ -333,6 +335,12 @@ void battle_start(const wchar_t *list, int isboss, const wchar_t *bg, int noesca
     bvoice_any(isboss ? 30 : 29);
     if (nen == 1) sayf(0, 0, NULL, L"%s이(가) 나타났다!", en[0].name);
     else sayf(0, 0, NULL, L"%s 무리가 나타났다!", ed(0)->name);
+    first_kind = battle_first; battle_first = 0;
+    if (first_kind == 1) {                /* 필드에서 먼저 때림: 적 모두 조금 다치고 우리가 먼저 움직임 */
+        int k2;
+        for (k2 = 0; k2 < nen; k2++) { int d = en[k2].mhp / 10 + 1; if (d >= en[k2].hp) d = en[k2].hp - 1; if (d > 0) en[k2].hp -= d; }
+        sayf(0, 0, NULL, L"선제공격! 적이 비틀거린다!");
+    } else if (first_kind == 2) sayf(0, 0, NULL, L"기습을 당했다!");
     phase = P_MSG; ret_phase = grid ? 24 /* P_GAFTER */ : P_CMD;
     actor = 0;
     set_mode(M_BATTLE);

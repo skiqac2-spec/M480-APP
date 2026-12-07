@@ -188,6 +188,14 @@ static int az, ajv, air, camz;           /* camz: 화면이 따라가는 높이(
 #define GRAV 5
 #define JUMPV 46
 static int sym_put;          /* 싸우는 중인 심볼/보스 지점 */
+static int force_form = -1;  /* 심볼 전투: 정해 둔 적 무리 */
+#define MAXSYM 6
+typedef struct { int x, y, hx, hy, dir, t, st, wait, look, spr, fk; } Sym;   /* st: 0 돌아다님 1 쫓아옴 2 맞아서 멈춤 3 없음 */
+static Sym sym[MAXSYM];
+static int nsym, sym_fight = -1, atk_t, atk_hit, sym_grace;
+static int wp_sym = -1;                       /* 누른 적 (가까이 가면 공격) */
+static void face_to(int dx, int dy);
+static int iabs_(int v) { return v < 0 ? -v : v; }
 
 static int cond(int t, int v)
 {
@@ -374,7 +382,8 @@ static void start_battle(int b, int boss)
     Bat *B;
     if (b <= 0 || b >= MAXBAT || !bat[b].nf) { last_battle = b; last_win = 1; return; }
     B = &bat[b];
-    k = rnd(B->nf);
+    k = force_form >= 0 && force_form < B->nf ? force_form : rnd(B->nf);
+    force_form = -1;
     list[0] = 0;
     for (j = 0; j < 4 && B->f[k][j]; j++) {            /* 화면 폭: 적은 4마리까지 */
         wchar_t t[12];
@@ -405,6 +414,11 @@ void rpg_battle_done(int won)
         return;
     }
     if (!won) { int i; for (i = 0; i < S.nparty; i++) { Member *m = &S.mem[S.party[i]]; m->hp = m->mhp; } }   /* 이야기 전투: 져도 진행 */
+    if (sym_fight >= 0 && sym_fight < nsym) {
+        if (won) sym[sym_fight].st = 3;                 /* 이긴 적은 사라짐 (던전을 다시 들어오면 다시 나옴) */
+        else { sym[sym_fight].st = 0; sym[sym_fight].x = sym[sym_fight].hx; sym[sym_fight].y = sym[sym_fight].hy; sym[sym_fight].wait = 80; }
+    }
+    sym_fight = -1; sym_grace = 50;
     if (won && sym_put) { R.putgot[sym_put] = 1; }
     sym_put = 0;
     if (cur_dun && last_battle && (last_battle == dun[cur_dun].boss || last_battle == dun[cur_dun].sym)) {
@@ -739,6 +753,142 @@ static void air_tick(void)
     if (ajv < 0 && az <= g * 16) { az = g * 16; air = 0; ajv = 0; }
 }
 static void fsay(const wchar_t *s) { w_cpy(fmsg, s, 64); fmsg_t = 50; }
+
+/* ---------- 심볼 인카운트: 필드를 돌아다니는 적 ----------
+   적에게 닿으면 전투. ○(확인)로 먼저 때리면 선제공격, 뒤에서 닿으면 기습. */
+static SprSet sym_ss[MAXSYM]; static wchar_t sym_ssn[MAXSYM][NAMEMAX]; static int sym_ssok[MAXSYM];
+extern int battle_first;
+static void start_battle(int b, int boss);
+static int sym_sprite(int b, int fk)
+{
+    int k, e, slot;
+    wchar_t id[12];
+    if (b <= 0 || b >= MAXBAT || !bat[b].nf) return -1;
+    w_fmt(id, 12, L"E%d", bat[b].f[fk][0]);
+    e = find_enemy(id);
+    if (e < 0) return -1;
+    for (k = 0; k < MAXSYM; k++) if (sym_ssn[k][0] && w_eq(sym_ssn[k], enemies[e].img)) return sym_ssok[k] ? k : -1;
+    slot = 0;
+    for (k = 0; k < MAXSYM; k++) if (!sym_ssn[k][0]) { slot = k; break; }
+    w_cpy(sym_ssn[slot], enemies[e].img, NAMEMAX);
+    sym_ssok[slot] = spr_load(&sym_ss[slot], enemies[e].img);
+    return sym_ssok[slot] ? slot : -1;
+}
+static void sym_spawn(void)
+{
+    int n, tries, b = dun[cur_dun].rnd;
+    nsym = 0; sym_fight = -1; atk_t = 0; sym_grace = 50;
+    if (b <= 0 || b >= MAXBAT || !bat[b].nf || !fmask) return;
+    n = fmask_w * fmask_h / 30000;
+    if (n < 3) n = 3;
+    if (n > MAXSYM) n = MAXSYM;
+    for (tries = 0; tries < 400 && nsym < n; tries++) {
+        int x = rnd(fmask_w), y = rnd(fmask_h), k, ok = 1;
+        if (!walkable(x, y)) continue;
+        if ((x - px_) * (x - px_) + (y - py_) * (y - py_) < 110 * 110) continue;
+        for (k = 0; k < nsym; k++) if ((x - sym[k].x) * (x - sym[k].x) + (y - sym[k].y) * (y - sym[k].y) < 70 * 70) ok = 0;
+        if (!ok) continue;
+        memset(&sym[nsym], 0, sizeof(Sym));
+        sym[nsym].x = sym[nsym].hx = x; sym[nsym].y = sym[nsym].hy = y;
+        sym[nsym].dir = 1 + rnd(8); sym[nsym].wait = rnd(40);
+        sym[nsym].fk = rnd(bat[b].nf); sym[nsym].spr = sym_sprite(b, sym[nsym].fk);
+        nsym++;
+    }
+#ifdef RPGDBG
+    if (getenv("NVSYMNEAR") && nsym) { int k; for (k = 1; k < 200; k++) if (walkable(px_, py_ - k)) { sym[0].x = sym[0].hx = px_; sym[0].y = sym[0].hy = py_ - k; if (k > 70) break; } }
+    { int k; fprintf(stderr, "SYM %d (mask %dx%d) b%d:", nsym, fmask_w, fmask_h, b); for (k = 0; k < nsym; k++) fprintf(stderr, " %d,%d", sym[k].x, sym[k].y); fprintf(stderr, "\n"); }
+#endif
+}
+static int sym_d2(int i) { int dx = sym[i].x - px_, dy = sym[i].y - py_; return dx * dx + dy * dy; }
+/* 적이 주인공 뒤쪽에 있나 (pdir 반대편) */
+static int sym_behind(int i)
+{
+    int dx = sym[i].x - px_, dy = sym[i].y - py_, fx = DVX[pdir >= 1 && pdir <= 8 ? pdir : 2], fy = DVY[pdir >= 1 && pdir <= 8 ? pdir : 2];
+    return dx * fx + dy * fy < 0;
+}
+static void sym_battle(int i, int first)
+{
+    sym_fight = i;
+    nwpath = iwpath = wsub = 0; kdir = kstep = kmask = 0; held_dir = 0;
+    battle_first = first;
+    force_form = sym[i].fk;
+    if (first == 1) fsay(L"선제공격!"); else if (first == 2) fsay(L"기습을 당했다!");
+    start_battle(dun[cur_dun].rnd, 0);
+}
+/* ○ 로 휘두르기 */
+static void field_attack(void)
+{
+    if (atk_t) return;
+    atk_t = 9; atk_hit = 0;
+    nwpath = iwpath = wsub = 0; kstep = 0;
+    se_cur();
+}
+/* 매 25ms */
+static void sym_frame(void)
+{
+    int i;
+    if (sym_grace > 0) sym_grace--;
+    if (atk_t) {
+        atk_t--;
+        if (!atk_hit && atk_t <= 6) {                 /* 휘두른 칼끝: 앞쪽 가까운 적 */
+            int fx = DVX[pdir >= 1 && pdir <= 8 ? pdir : 2] * 6, fy = DVY[pdir >= 1 && pdir <= 8 ? pdir : 2] * 6;
+            for (i = 0; i < nsym; i++) {
+                int dx = sym[i].x - (px_ + fx), dy = sym[i].y - (py_ + fy);
+                if (sym[i].st == 3 || sym[i].st == 2) continue;
+                if (dx * dx + dy * dy < 30 * 30) { atk_hit = 1; sym[i].st = 2; sym[i].t = 0; sym[i].wait = 10; se_ok(); break; }
+            }
+        }
+    }
+    if (wp_sym >= 0 && wp_sym < nsym && sym[wp_sym].st != 3 && iwpath < nwpath && sym_d2(wp_sym) < 36 * 36) {
+        nwpath = iwpath = 0; held_dir = 0; face_to(sym[wp_sym].x - px_, sym[wp_sym].y - py_); field_attack(); wp_sym = -1;
+    }
+    for (i = 0; i < nsym; i++) {
+        Sym *m = &sym[i];
+        int d2, sp = 1, dir = 0;
+        if (m->st == 3) continue;
+        m->t++;
+        if (m->st == 2) {                             /* 맞고 휘청: 잠깐 뒤 전투 (선제) */
+            if (--m->wait <= 0 && mode == M_FIELD && !nstk && !waiting) { m->st = 0; sym_battle(i, 1); return; }
+            continue;
+        }
+        if (m->look > 0) m->look--;
+        d2 = sym_d2(i);
+        if (m->wait > 0) { m->wait--; }
+        if (d2 < 90 * 90 && !air) {                  /* 가까우면 쫓아옴 */
+            int dx = px_ - m->x, dy = py_ - m->y, ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+            if (m->st != 1) { m->st = 1; m->look = 24; m->wait = 12; }   /* 알아챔: 잠깐 멈추고 ! */
+            if (m->wait <= 0) {
+                if (ax > ay * 2) dir = dx < 0 ? 3 : 4;
+                else if (ay > ax * 2) dir = dy < 0 ? 1 : 2;
+                else dir = dy < 0 ? (dx < 0 ? 5 : 7) : (dx < 0 ? 8 : 6);
+                sp = 2;
+            }
+        } else {
+            if (m->st == 1) { m->st = 0; m->wait = 30; }
+            if (m->wait <= 0) {
+                int hx = m->hx - m->x, hy = m->hy - m->y;
+                if (hx * hx + hy * hy > 80 * 80) {     /* 집에서 너무 멀면 돌아감 */
+                    int ax = hx < 0 ? -hx : hx, ay = hy < 0 ? -hy : hy;
+                    m->dir = ax > ay ? (hx < 0 ? 3 : 4) : (hy < 0 ? 1 : 2);
+                }
+                dir = m->dir;
+                if ((m->t % 60) == 0) { if (rnd(3) == 0) m->wait = 20 + rnd(30); else m->dir = 1 + rnd(8); }
+            }
+        }
+        if (dir && (m->t & 1) == 0) {
+            int k, nx, ny;
+            for (k = 0; k < sp; k++) {
+                nx = m->x + DVX[dir] / (dir >= 5 ? 2 : 3) * 2 / 1; ny = m->y + DVY[dir] / (dir >= 5 ? 2 : 3) * 2 / 1;
+                if (walkable(nx, ny)) { m->x = nx; m->y = ny; m->dir = dir; }
+                else { m->dir = 1 + rnd(8); m->wait = 6; break; }
+            }
+        }
+        if (mode == M_FIELD && !nstk && !waiting && !air && !sym_grace && sym_d2(i) < 13 * 13) {   /* 닿음 */
+            sym_battle(i, sym_behind(i) ? 2 : 0);
+            return;
+        }
+    }
+}
 static void field_enter(int d)
 {
     if (d <= 0 || d >= MAXDUN) return;
@@ -750,6 +900,7 @@ static void field_enter(int d)
     if (fhg) { int g = hat(px_, py_); az = (g == -999 ? 0 : g) * 16; }
     camz = az;
     pdir = 2; pstep = 0; enc_left = 120 + rnd(120);
+    sym_spawn();
     field_menu = 0;
     set_mode(M_FIELD);
     play_bgm_name(L"BGM006");
@@ -886,7 +1037,7 @@ static void field_step(int dx, int dy)
 #ifdef RPGDBG
     if (getenv("NVNOENC")) return;
 #endif
-    if (dun[cur_dun].rnd > 0) {
+    if (dun[cur_dun].rnd > 0 && !nsym) {
         enc_acc += (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
         while (enc_acc >= 6) { enc_acc -= 6; enc_left -= 3; }
         if (enc_left <= 0) { enc_left = 140 + rnd(160); start_battle(dun[cur_dun].rnd, 0); return; }
@@ -919,10 +1070,13 @@ static void fkey(int k)
     }
     case K_SQR: start_jump(); break;            /* □ 점프 */
     case K_OK: {
-        int id = near_put();
+        int id = near_put(), j, bj = -1, bd = 46 * 46;
+        for (j = 0; j < nsym; j++) if (sym[j].st != 3 && sym_d2(j) < bd) { bd = sym_d2(j); bj = j; }
+        if (bj >= 0) { face_to(sym[bj].x - px_, sym[bj].y - py_); field_attack(); break; }   /* 적이 가까우면 공격이 먼저 */
         if (id) give_put(id);
         else if (at_exit()) { field_menu = 1; fmsel = 0; }
-        else start_jump();                 /* 아무것도 없으면 점프 */
+        else if (nsym) field_attack();      /* 아무것도 없으면 공격 */
+        else start_jump();
         break;
     }
     }
@@ -976,6 +1130,58 @@ int rpg_field_bg(int sy)
     img_draw_zoom(m, cx, cy, ZN, ZD);
     return 1;
 }
+
+static void face_to(int dx, int dy)
+{
+    int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+    if (ax > ay * 2) pdir = dx < 0 ? 3 : 4;
+    else if (ay > ax * 2) pdir = dy < 0 ? 1 : 2;
+    else pdir = dy < 0 ? (dx < 0 ? 5 : 7) : (dx < 0 ? 8 : 6);
+}
+/* pass 0: 주인공보다 뒤(화면 위쪽), 1: 앞 */
+static void sym_draw(int cx, int cy, int pass, int hy)
+{
+    int i;
+    for (i = 0; i < nsym; i++) {
+        Sym *m = &sym[i];
+        int g = ghat(m->x, m->y), x = ZX(m->x, m->y) + HX(g) - cx, y = ZY(m->x, m->y) + HY(g) - cy, k;
+        if (m->st == 3) continue;
+        if ((y > hy) != pass) continue;
+        if (x < -60 || x > GW + 60 || y < -20 || y > GH + 80) continue;
+        if (m->wait > 60 && (ftick & 2)) continue;                 /* 도망친 뒤: 깜빡임 (잠깐 안 붙음) */
+        for (k = -2; k <= 2; k++) { int rr = 11 * (k == 0 ? 6 : k == 1 || k == -1 ? 5 : 3) / 6; blend(x - rr, y + 3 + k, rr * 2 + 1, 1, C_BLACK, 110); }
+        if (m->spr >= 0) {
+            SprSet *ss = &sym_ss[m->spr];
+            int ai = spr_find(ss, m->st == 2 ? L"피격" : L"대기"), fr;
+            if (ai < 0) ai = 0;
+            fr = spr_frame_at(ss, ai, m->t, NULL);
+            spr_draw_s(ss, ai, fr, x + (m->st == 2 ? ((ftick & 2) ? 2 : -2) : 0), y + 4, 120, 256,
+                       ZX(m->x + DVX[m->dir], m->y + DVY[m->dir]) > ZX(m->x, m->y), m->st == 2 && (ftick & 2) ? C_WHITE : 0, 0);
+        } else {
+            fill(x - 8, y - 18, 17, 18, RGB565(150, 40, 60)); box(x - 8, y - 18, 17, 18, C_WHITE);
+        }
+        if (m->look > 0 && m->st == 1) {                          /* 알아챔 ! */
+            int ty = y - 52 - (m->look > 18 ? (m->look - 18) * 2 : 0);
+            fill(x - 5, ty - 2, 11, 19, C_RED); box(x - 5, ty - 2, 11, 19, C_WHITE);
+            fill(x - 1, ty + 1, 3, 9, C_WHITE); fill(x - 1, ty + 12, 3, 3, C_WHITE);
+        }
+    }
+}
+/* 휘두르는 칼 자국 */
+static void slash_draw(int x, int y)
+{
+    int pd = pdir >= 1 && pdir <= 8 ? pdir : 2, k, ph = 9 - atk_t;
+    int fx = ZX(px_ + DVX[pd] * 8, py_ + DVY[pd] * 8) - ZX(px_, py_), fy = ZY(px_ + DVX[pd] * 8, py_ + DVY[pd] * 8) - ZY(px_, py_);
+    int ox = x + fx, oy = y - 16 + fy;
+    if (ph < 1 || ph > 7) return;
+    for (k = 0; k < 7; k++) {
+        int a = (ph - 1) * 2 + k - 3, sx, sy;
+        if (a < 0 || a > 12) continue;
+        sx = ox + (fx >= 0 ? 1 : -1) * (12 - a) * 2 - (fx >= 0 ? 12 : -12);
+        sy = oy - 14 + a * 3;
+        blend(sx - 3, sy - 1, 7, 3, k == 3 ? C_WHITE : RGB565(150, 220, 255), 200 - iabs_(k - 3) * 40);
+    }
+}
 static void frender(void)
 {
     wchar_t isonm[24];
@@ -1022,6 +1228,7 @@ static void frender(void)
     }
     /* 출구 */
     if (nfnode) { int x = ZX(fnode[0].x, fnode[0].y) + HX(ghat(fnode[0].x, fnode[0].y)) - cx, y = ZY(fnode[0].x, fnode[0].y) + HY(ghat(fnode[0].x, fnode[0].y)) - cy; box(x - 10, y - 10, 21, 21, ((ftick >> 3) & 1) ? C_GREEN : RGB565(40, 140, 60)); }
+    {   int hy0 = ZY(px_, py_) + HY(az) - cy; sym_draw(cx, cy, 0, hy0); }
     /* 주인공 */
     {
         SprSet *ss = NULL;
@@ -1048,6 +1255,7 @@ static void frender(void)
             { int n = ss->an[ai].n, fr = 0;          /* 0번 = 서 있기, 걸을 때는 1번부터 돎 */
               if (jmp) { int ph = (JUMPV - ajv) * n / (2 * JUMPV + 1); fr = ph < 0 ? 0 : ph >= n ? n - 1 : ph; }   /* 오르다 내려오는 동안 순서대로 */
               else if (air && n >= 5) fr = ajv > 0 ? 3 : 7 < n ? 7 : n - 1;   /* 공중: 다리를 벌린 걸음 그림 */
+              else if (atk_t) fr = n >= 3 ? 2 : 0;
               else if (held_dir) fr = n >= 3 ? 1 + (pstep / 4) % (n - 1) : (pstep / 4) % n;
               spr_draw(ss, ai, fr, x, y + 4, fiso ? 256 * ZN / ZD : 256, 0, 0, 0); }
         } else {
@@ -1055,12 +1263,17 @@ static void frender(void)
             box(x - 5, y - 12, 11, 14, C_WHITE);
         }
     }
+    {   int hx0 = ZX(px_, py_) + HX(az) - cx, hy0 = ZY(px_, py_) + HY(az) - cy;
+        sym_draw(cx, cy, 1, hy0);
+        if (atk_t) slash_draw(hx0, hy0);
+    }
     lcx = cx; lcy = cy;
     /* 위: 던전 이름 */
     blend(0, 0, GW, 20, C_BLACK, 150);
     text(6, 3, dun[cur_dun].name, C_WHITE, T_SHADOW);
     if (near_put()) text(GW - 6, 3, L"확인: 조사", C_YEL, T_RIGHT | T_SHADOW);
     else if (at_exit()) text(GW - 6, 3, L"확인: 나가기", C_GREEN, T_RIGHT | T_SHADOW);
+    else if (nsym) text(GW - 6, 3, L"○ 공격  □ 점프", RGB565(200, 210, 230), T_RIGHT | T_SHADOW);
     if (fmsg_t) { win(10, GH - 40, GW - 20, 30); text(GW / 2, GH - 33, fmsg, C_WHITE, T_CENTER | T_MID | T_SHADOW); }
     if (field_menu) {
         win(GW - 150, 40, 140, 3 * 22 + 12);
@@ -1196,6 +1409,14 @@ void rpg_tap(int x, int y)
         if (y < 22) { fkey(K_MENU); return; }                 /* 위 띠: 메뉴 */
         /* 주인공을 누르면 조사/나가기 */
         if ((x - pxs) * (x - pxs) + (y - pys + 16) * (y - pys + 16) < 22 * 22) { nwpath = 0; fkey(K_OK); return; }
+        /* 적을 누르면: 가까우면 그쪽으로 공격, 멀면 다가가서 공격 */
+        wp_sym = -1;
+        for (i = 0; i < nsym; i++) {
+            int g = ghat(sym[i].x, sym[i].y), sx = ZX(sym[i].x, sym[i].y) + HX(g) - lcx, sy = ZY(sym[i].x, sym[i].y) + HY(g) - lcy - 14;
+            if (sym[i].st == 3 || (x - sx) * (x - sx) + (y - sy) * (y - sy) >= 26 * 26) continue;
+            if (sym_d2(i) < 40 * 40) { nwpath = 0; face_to(sym[i].x - px_, sym[i].y - py_); field_attack(); return; }
+            wp_sym = i; path_to(sym[i].x, sym[i].y); return;
+        }
         scr2map(x, y, &mx, &my);
         /* 상자·출구·보스를 누르면 그 자리로 가서 바로 조사 */
         wp_act = 0;
@@ -1222,7 +1443,9 @@ int rpg_frame(void)
         else if (iwpath < nwpath) path_tick();
         else held_dir = 0;
     }
+    if (mode == M_FIELD && !field_menu) sym_frame();
     if (mode != M_FIELD) return 1;
+    if (nsym || atk_t) return 1;
     return px_ != ox || py_ != oy || az != oz || camz != oc || held_dir != oh || air;
 }
 int rpg_tick(void)

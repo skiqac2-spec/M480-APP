@@ -98,6 +98,10 @@ static void g_round(void)
     ngord = 0;
     for (i = 0; i < S.nparty && i < 4; i++) if (p_alive(i)) { gord[ngord] = i; sp[ngord++] = g_spd(i) * (90 + rnd(20)); }
     for (i = 0; i < nen; i++) if (en[i].alive) { gord[ngord] = 10 + i; sp[ngord++] = g_spd(10 + i) * (90 + rnd(20)); }
+    if (first_kind) {                      /* 첫 차례만: 선제공격이면 우리 편 먼저, 기습이면 적 먼저 */
+        for (i = 0; i < ngord; i++) if ((gord[i] < 10) == (first_kind == 1)) sp[i] += 1 << 28;
+        first_kind = 0;
+    }
     for (i = 0; i < ngord; i++) for (k = i + 1; k < ngord; k++) if (sp[k] > sp[i]) { int t = sp[i]; sp[i] = sp[k]; sp[k] = t; t = gord[i]; gord[i] = gord[k]; gord[k] = t; }
     for (i = 0; i < S.nparty; i++) if (bp[i].bt > 0 && --bp[i].bt == 0) bp[i].atkb = bp[i].defb = 0;
     gcur = -1;
