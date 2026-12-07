@@ -386,6 +386,11 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         EndPaint(h, &ps);
         return 0;
     }
+#ifdef _WIN32_WCE
+    case WM_SETCURSOR:
+        SetCursor(NULL);
+        return TRUE;
+#endif
     case WM_LBUTTONDOWN: case WM_MOUSEMOVE: case WM_LBUTTONUP: {
         static int down;
         int x = (short)LOWORD(lp), y = (short)HIWORD(lp), gx, gy;
@@ -499,6 +504,10 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmd, int show)
     plat_log("init ok");
     redraw();
     ShowWindow(hwnd, show);
+#ifdef _WIN32_WCE
+    SetCursor(NULL);                     /* 휴대폰 화면에 화살표가 남지 않게 */
+    ShowCursor(FALSE);
+#endif
     UpdateWindow(hwnd);
     /* 게임 반복: 메시지를 다 처리하고, 25ms 마다 진행. 그리기가 늦어도 진행 속도는 시계에 맞춤 */
     {

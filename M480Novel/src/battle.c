@@ -380,6 +380,10 @@ static void heal_party(int i, int amt, int sp)
     else { int o = m->hp; m->hp += amt; if (m->hp > m->mhp) m->hp = m->mhp; pending_val = 100000 + m->hp - o; sayf(EV_FLASH_P, i, NULL, L"%s의 HP가 %d 회복되었다!", p_name(i), m->hp - o); }
 }
 
+/* 격자 전투 범위 기술: 켜져 있으면 표시된 사람만 맞음 (비트: 적 aoe_en, 아군 aoe_pt) */
+static int aoe_on, aoe_en, aoe_pt;
+#define AOE_E(i) (aoe_on && !((aoe_en >> (i)) & 1))
+#define AOE_P(i) (aoe_on && !((aoe_pt >> (i)) & 1))
 static void use_effect(int who, Skill *s, int tgt, int isitem)
 {
     int i, pw = s->power;
@@ -390,10 +394,10 @@ static void use_effect(int who, Skill *s, int tgt, int isitem)
     switch (s->type) {
     case SK_ATTACK: {
         if (!enemy_side) {
-            int lo = s->target == TG_ENEMIES ? 0 : tgt, hi = s->target == TG_ENEMIES ? nen - 1 : tgt;
-            if (s->target != TG_ENEMIES && !en[tgt].alive) { tgt = rand_alive_enemy(); if (tgt < 0) return; lo = hi = tgt; }
+            int lo = s->target == TG_ENEMIES || aoe_on ? 0 : tgt, hi = s->target == TG_ENEMIES || aoe_on ? nen - 1 : tgt;
+            if (!aoe_on && s->target != TG_ENEMIES && !en[tgt].alive) { tgt = rand_alive_enemy(); if (tgt < 0) return; lo = hi = tgt; }
             if (s->magic || isitem) flash_col = s->color, flashall = 3;
-            for (i = lo; i <= hi; i++) if (en[i].alive) {
+            for (i = lo; i <= hi; i++) if (en[i].alive && !AOE_E(i)) {
                 int d = s->magic || isitem ? var(pw + mag * pw / 40) - e_def(i) / 8 : var(atk * pw / 100) / 2 - e_def(i) / 4;
                 if (G.orig) d = s->magic ? var(mag * 4 * pw / 100) - e_def(i) / 2 : var(atk * 4 * pw / 100) - e_def(i);
                 if (d < 1) d = rnd(2) + (s->magic ? 1 : 0);
@@ -413,10 +417,10 @@ static void use_effect(int who, Skill *s, int tgt, int isitem)
     }
     case SK_HEAL: case SK_SPHEAL:
         if (!enemy_side) {
-            int lo = s->target == TG_ALLIES ? 0 : tgt, hi = s->target == TG_ALLIES ? S.nparty - 1 : tgt;
+            int lo = s->target == TG_ALLIES || aoe_on ? 0 : tgt, hi = s->target == TG_ALLIES || aoe_on ? S.nparty - 1 : tgt;
             if (s->target == TG_SELF) lo = hi = who;
             if (se) snd_se(se);
-            for (i = lo; i <= hi; i++) heal_party(i, s->type == SK_SPHEAL ? pw : pw + (isitem ? 0 : mag / 2), s->type == SK_SPHEAL);
+            for (i = lo; i <= hi; i++) if (!AOE_P(i)) heal_party(i, s->type == SK_SPHEAL ? pw : pw + (isitem ? 0 : mag / 2), s->type == SK_SPHEAL);
         } else {
             int j = who - 10, o = en[j].hp;
             en[j].hp += pw + mag / 2;
@@ -436,9 +440,9 @@ static void use_effect(int who, Skill *s, int tgt, int isitem)
         break;
     case SK_BUFF:
         if (!enemy_side) {
-            int lo = s->target == TG_ALLIES ? 0 : tgt, hi = s->target == TG_ALLIES ? S.nparty - 1 : tgt;
+            int lo = s->target == TG_ALLIES || aoe_on ? 0 : tgt, hi = s->target == TG_ALLIES || aoe_on ? S.nparty - 1 : tgt;
             if (s->target == TG_SELF) lo = hi = who;
-            for (i = lo; i <= hi; i++) if (p_alive(i)) { bp[i].atkb = pw; bp[i].defb = pw; bp[i].bt = 4; sayf(EV_FLASH_P, i, se, L"%s의 공격력과 방어력이 올랐다!", p_name(i)); }
+            for (i = lo; i <= hi; i++) if (p_alive(i) && !AOE_P(i)) { bp[i].atkb = pw; bp[i].defb = pw; bp[i].bt = 4; sayf(EV_FLASH_P, i, se, L"%s의 공격력과 방어력이 올랐다!", p_name(i)); }
         } else {
             int j = who - 10;
             en[j].atkb = pw;
@@ -447,8 +451,8 @@ static void use_effect(int who, Skill *s, int tgt, int isitem)
         break;
     case SK_DEBUF:
         if (!enemy_side) {
-            int lo = s->target == TG_ENEMIES ? 0 : tgt, hi = s->target == TG_ENEMIES ? nen - 1 : tgt;
-            for (i = lo; i <= hi; i++) if (en[i].alive) { en[i].defb = -pw; sayf(EV_BLINK, i, se, L"%s의 방어력이 내려갔다!", en[i].name); }
+            int lo = s->target == TG_ENEMIES || aoe_on ? 0 : tgt, hi = s->target == TG_ENEMIES || aoe_on ? nen - 1 : tgt;
+            for (i = lo; i <= hi; i++) if (en[i].alive && !AOE_E(i)) { en[i].defb = -pw; sayf(EV_BLINK, i, se, L"%s의 방어력이 내려갔다!", en[i].name); }
         } else {
             for (i = 0; i < S.nparty; i++) if (p_alive(i)) bp[i].defb = -pw;
             sayf(EV_SHAKE, 0, se, L"모두의 방어력이 내려갔다!");
@@ -472,6 +476,7 @@ static void use_effect(int who, Skill *s, int tgt, int isitem)
 }
 
 static int force_tgt = -1;           /* 격자 전투: 적이 노릴 아군 */
+static int combo_n, combo_i;         /* 격자 전투 연속 공격: 전체 횟수 / 지금 몇 번째 */
 static int force_skill;              /* 1 기술만, -1 기술 안 씀, 0 원래대로 */
 static void do_act(Act *a)
 {
@@ -487,8 +492,10 @@ static void do_act(Act *a)
             if (t < 0 || !en[t].alive) t = rand_alive_enemy();
             if (t < 0) return;
             pending_val = 10 + t;
-            { static const int ac[5] = { 0, 1, 3, 4, 7 }; bvoice(i, ac[rnd(5)]); }
-            sayf(EV_PACT, i, NULL, L"%s의 공격!", p_name(i));
+            if (combo_i == 0) { static const int ac[5] = { 0, 1, 3, 4, 7 }; bvoice(i, ac[rnd(5)]); }
+            if (combo_n <= 1) sayf(EV_PACT, i, NULL, L"%s의 공격!", p_name(i));
+            else if (combo_i == 0) sayf(EV_PACT, i, NULL, L"%s의 %d연속 공격!", p_name(i), combo_n);
+            else sayf(EV_PACT, i, NULL, L"%d타째!", combo_i + 1);
             if (rnd(24) == 0) {
                 int d = G.orig ? var(p_atk(i) * 6) : var(p_atk(i));
                 sayf(EV_FLASH_ALL, 0, NULL, L"회심의 일격!");
@@ -497,6 +504,7 @@ static void do_act(Act *a)
                 sayf(0, 0, NULL, L"%s은(는) 재빨리 피했다!", en[t].name);
             } else {
                 int d = G.orig ? var(p_atk(i) * 4) - e_def(t) : var(p_atk(i)) / 2 - e_def(t) / 4;
+                if (combo_n > 1) d = d * 70 / 100;          /* 연속 공격은 한 번이 조금 약함 */
                 if (d < 1) d = rnd(2);
                 hit_enemy(t, d, se_path(G.se_hit));
             }

@@ -163,6 +163,7 @@ enum { TG_ENEMY = 1, TG_ENEMIES, TG_ALLY, TG_ALLIES, TG_SELF, TG_DEAD };
 typedef struct {
     wchar_t id[NAMEMAX], name[NAMEMAX], desc[64];
     int type, magic, target, power, sp, price;
+    int area, range;               /* 격자 전투: 범위(0 한칸 1 십자 2 원 3 직선, -1 기본) / 사거리(0 기본) */
     wchar_t se[NAMEMAX];
     u16 color;
 } Skill;                       /* 기술과 도구 공용 */
@@ -200,7 +201,8 @@ typedef struct {
     wchar_t party[96], money[16];
     int chara_h, gold0, title_text, battle_side, rpg, orig, battle_grid;
     int no_dim;                          /* 말 안 하는 인물 어둡게 안 함 */
-    int no_live;                         /* 눈 깜빡임·입 움직임 끔 */
+    int no_live;                         /* 눈 깜빡임 끔 */
+    int mouth;                           /* 말할 때 입 움직임 (기본 끔) */
 } GameDef;
 
 extern GameDef G;

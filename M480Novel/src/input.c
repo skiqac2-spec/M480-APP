@@ -123,7 +123,9 @@ static const int pad_k[PB_N] = { K_TRI, K_OK, K_BACK, K_SQR, K_LOG, K_MENU };
 int pad_visible(void)
 {
     extern int mode;
+    extern int battle_list_open(void);
     if (!cfg_pad) return 0;
+    if (mode == M_BATTLE && battle_list_open()) return 0;     /* 목록을 가리지 않게 */
     return mode == M_FIELD || mode == M_WORLD || mode == M_BATTLE || mode == M_MENU || mode == M_ITEMS ||
            mode == M_STATUS || mode == M_SHOP || mode == M_INN || mode == M_SAVELOAD || mode == M_MAP || mode == M_DUNGEON;
 }

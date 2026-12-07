@@ -73,6 +73,7 @@ static void cb_game(const wchar_t *sec, const wchar_t *k, wchar_t *v, int line, 
     else if (K(k, L"전투배경", NULL)) w_cpy(G.battle_bg, v, NAMEMAX);
     else if (K(k, L"진행방식", NULL)) G.rpg = w_eq(v, L"원작");
     else if (K(k, L"전투계산", NULL)) G.orig = w_eq(v, L"원작");
+    else if (K(k, L"입움직임", NULL)) G.mouth = w_eq(v, L"1") || w_eq(v, L"켬") || w_eq(v, L"예");
     else if (K(k, L"살아있는얼굴", L"눈깜빡임")) G.no_live = w_eq(v, L"0") || w_eq(v, L"아니오") || w_eq(v, L"끔");
     else if (K(k, L"말안하는인물어둡게", L"비화자어둡게")) G.no_dim = w_eq(v, L"0") || w_eq(v, L"아니오") || w_eq(v, L"끔");
     else if (K(k, L"전투방식", L"전투화면")) {
@@ -123,6 +124,8 @@ static void sk_common(Skill *s, const wchar_t *k, wchar_t *v, const wchar_t *f, 
                     w_eq(v, L"아군전체") ? TG_ALLIES : w_eq(v, L"자신") ? TG_SELF : w_eq(v, L"쓰러진아군") ? TG_DEAD : 0;
         if (!s->target) { err_add(L"%s %d번째 줄: 대상은 적하나/적전체/아군하나/아군전체/자신/쓰러진아군", f, line); s->target = TG_ENEMY; }
     }
+    else if (K(k, L"범위", NULL)) s->area = w_eq(v, L"한칸") || w_eq(v, L"한명") ? 0 : w_eq(v, L"십자") ? 1 : w_eq(v, L"원") ? 2 : w_eq(v, L"직선") ? 3 : -1;
+    else if (K(k, L"사거리", NULL)) s->range = w_atoi(v);
     else if (K(k, L"위력", NULL)) s->power = w_atoi(v);
     else if (K(k, L"SP", L"소모")) s->sp = w_atoi(v);
     else if (K(k, L"가격", NULL)) s->price = w_atoi(v);
@@ -134,7 +137,7 @@ static void sk_new(Skill *s, const wchar_t *id)
 {
     memset(s, 0, sizeof(*s));
     w_cpy(s->id, id, NAMEMAX); w_cpy(s->name, id, NAMEMAX);
-    s->type = SK_ATTACK; s->color = RGB565(255, 255, 255);
+    s->type = SK_ATTACK; s->color = RGB565(255, 255, 255); s->area = -1;
 }
 static void cb_skill(const wchar_t *sec, const wchar_t *k, wchar_t *v, int line, const wchar_t *f)
 {

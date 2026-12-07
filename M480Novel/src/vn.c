@@ -375,7 +375,7 @@ void vn_scene_render(void)
     } else {
         memcpy(FB, scene, n * 2);
         if (!G.no_live) {
-            int talk = wstate == W_TEXT && (treveal < tpagechars || snd_voice_playing()) && ((tickn >> 2) & 1);
+            int talk = G.mouth && wstate == W_TEXT && (treveal < tpagechars || snd_voice_playing()) && ((tickn >> 2) & 1);
             for (i = 0; i < 4; i++) if (sl[i].on) face_draw(&face[i], talk && speaker[0] && w_eq(sl[i].name, speaker));
         }
         emo_draw();
@@ -943,7 +943,7 @@ int vn_tick(void)
     { int i; for (i = 0; i < 4; i++) if (emo_t[i]) { emo_t[i]--; r = 1; } }
     if (!G.no_live) {
         if (face_tick()) r = 1;
-        if (wstate == W_TEXT && (treveal < tpagechars || snd_voice_playing()) && (tickn & 3) == 0) r = 1;   /* 입 */
+        if (G.mouth && wstate == W_TEXT && (treveal < tpagechars || snd_voice_playing()) && (tickn & 3) == 0) r = 1;   /* 입 */
     }
     return r;
 }

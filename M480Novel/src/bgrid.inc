@@ -5,15 +5,13 @@
 #define TH 20
 enum { P_GCMD = 20, P_GMOVE, P_GWALK, P_GTGT, P_GAFTER };
 static int gpx[4], gpy[4], gex[MAXE], gey[MAXE];
-static int gord[4 + MAXE], ngord, gcur, gmoved, gacted, gbar;
+static int gord[4 + MAXE], ngord, gcur, gmoved, gacted;
 static int gcx, gcy;
 static u8 greach[GN][GN], gblock[GN][GN];
 static signed char gpar[GN][GN];
-static int gtg[12], ngtg, gtsel, gtg_back;
 static int gwalk_who, gwalk_n, gwalk_i, gwalk_t, gwx[GN * GN], gwy[GN * GN];
 static wchar_t ghint[48];
 static int ghint_t;
-static const wchar_t *gbar_n[6] = { L"이동", L"공격", L"기술", L"도구", L"대기", L"도망" };
 
 static int g_y0(void) { return 60; }
 static void g_tile_xy(int c, int r, int *x, int *y) { *x = GW / 2 + (c - r) * TW / 2; *y = g_y0() + (c + r) * TH / 2 + TH / 2; }
@@ -105,6 +103,7 @@ static void g_round(void)
     gcur = -1;
 }
 static void g_enemy(int j);
+static void g_open_menu(int m);
 static void g_next(void)
 {
     for (;;) {
@@ -117,9 +116,9 @@ static void g_next(void)
         if (!g_alive(u)) continue;
         nmwin = 0;
         if (u < 10) {
-            actor = u; gmoved = gacted = 0; gbar = 1; bp[u].defend = 0;
+            actor = u; gmoved = gacted = 0; bp[u].defend = 0;
             gcx = gpx[u]; gcy = gpy[u];
-            phase = P_GCMD;
+            g_open_menu(0);
             return;
         }
         g_enemy(u - 10);
@@ -130,93 +129,177 @@ static void g_after(void)
 {
     if (!any_enemy()) { win_battle(); phase = P_MSG; ret_phase = P_END; return; }
     if (!any_party()) { lose_battle(); phase = P_MSG; ret_phase = P_END; return; }
-    if (ngord && gcur >= 0 && gord[gcur] < 10 && p_alive(actor) && !(gmoved && gacted)) { phase = P_GCMD; gbar = gmoved ? 4 : 0; gcx = gpx[actor]; gcy = gpy[actor]; return; }
+    if (ngord && gcur >= 0 && gord[gcur] < 10 && p_alive(actor) && !(gmoved && gacted)) { gcx = gpx[actor]; gcy = gpy[actor]; g_open_menu(0); return; }
     g_next();
 }
-static void g_exec(void)
+/* ---------- 메뉴 (슈퍼로봇대전처럼: 차례가 오면 목록) ---------- */
+enum { GI_MOVE, GI_ATTACK, GI_ITEM, GI_WAIT, GI_FLEE, GI_NORMAL, GI_SKILL, GI_BACK };
+static int gmenu, gsel;                      /* 0 = 첫 목록, 1 = 공격 목록 */
+static int gmi[8], ngmi;
+static int g_combo(int u) { int n = 1 + pm(u)->lv / 5; return n > 5 ? 5 : n; }   /* 레벨 5마다 1번 더 */
+static void g_build_menu(void)
 {
+    ngmi = 0;
+    if (gmenu == 0) {
+        gmi[ngmi++] = GI_MOVE; gmi[ngmi++] = GI_ATTACK; gmi[ngmi++] = GI_ITEM; gmi[ngmi++] = GI_WAIT;
+        if (!noesc) gmi[ngmi++] = GI_FLEE;
+    } else { gmi[ngmi++] = GI_NORMAL; gmi[ngmi++] = GI_SKILL; gmi[ngmi++] = GI_BACK; }
+    if (gsel >= ngmi) gsel = ngmi - 1;
+    if (gsel < 0) gsel = 0;
+}
+static int g_item_off(int it)
+{
+    return ((it == GI_MOVE) && gmoved) || ((it == GI_ATTACK || it == GI_ITEM || it == GI_NORMAL || it == GI_SKILL || it == GI_FLEE) && gacted);
+}
+static void g_open_menu(int m) { gmenu = m; gsel = 0; g_build_menu(); while (gsel < ngmi - 1 && g_item_off(gmi[gsel])) gsel++; phase = P_GCMD; }
+
+static void g_exec_plan(void)
+{
+    int k;
     plan[actor].who = actor;
-    if (plan[actor].tgt >= 0 && plan[actor].kind == A_ATK) g_face(actor, 10 + plan[actor].tgt);
     force_tgt = -1; force_skill = 0;
-    do_act(&plan[actor]);
+    nmq = 0;
+    if (plan[actor].kind == A_ATK) {                 /* 일반공격: 레벨에 따라 여러 번 */
+        combo_n = g_combo(actor);
+        for (combo_i = 0; combo_i < combo_n; combo_i++) {
+            if (plan[actor].tgt < 0 || !en[plan[actor].tgt].alive) break;
+            g_face(actor, 10 + plan[actor].tgt);
+            { int keep = nmq; do_act(&plan[actor]); (void)keep; }
+            nmwin = 0;
+        }
+        combo_n = combo_i = 0;
+    } else do_act(&plan[actor]);
+    aoe_on = 0;
     gacted = 1;
+    (void)k;
     if (nmq) { phase = P_MSG; ret_phase = P_GAFTER; } else g_after();
 }
 
-/* ---------- 대상 고르기 ---------- */
-static int g_range_ok(int kind, Skill *s, int t)
+/* ---------- 대상 고르기 (범위를 칸으로 보여 줌) ---------- */
+static int gt_kind, gt_area, gt_range, gt_side, gt_melee;   /* side: 0 적, 1 아군, 2 쓰러진 아군 */
+static Skill *gt_s;
+static u8 grange[GN][GN], gaoe[GN][GN];
+static int gt_ok;                            /* 고른 칸이 있음 */
+static int gt_back;
+static void g_calc_aoe(void)
 {
-    if (kind == A_ATK) return g_cheb(actor, t) <= 1;
-    if (t >= 10) return s->magic || kind == A_ITEM ? g_man(actor, t) <= 3 : g_cheb(actor, t) <= 1;
-    return kind == A_ITEM ? g_cheb(actor, t) <= 1 : g_man(actor, t) <= 3;
+    int c, r, ac = gpx[actor], ar = gpy[actor];
+    memset(gaoe, 0, sizeof gaoe);
+    if (!gt_ok) return;
+    for (r = 0; r < GN; r++) for (c = 0; c < GN; c++) {
+        int dc = iabs(c - gcx), dr = iabs(r - gcy), in = 0;
+        switch (gt_area) {
+        case 0: in = !dc && !dr; break;
+        case 1: in = dc + dr <= 1; break;
+        case 2: in = dc + dr <= 2; break;
+        case 3: {                                  /* 직선: 나에서 고른 칸 방향으로 3칸 */
+            int sx = gcx > ac ? 1 : gcx < ac ? -1 : 0, sy = gcy > ar ? 1 : gcy < ar ? -1 : 0, k;
+            for (k = 1; k <= 3; k++) if (c == ac + sx * k && r == ar + sy * k) in = 1;
+            break;
+        }
+        }
+        if (in && !gblock[r][c]) gaoe[r][c] = 1;
+    }
 }
-static void g_targets(int kind, Skill *s)
+/* 범위 안에 맞는 사람 (비트) */
+static void g_hits(int *em, int *pmk)
 {
-    int i, tg = kind == A_ATK ? TG_ENEMY : s->target;
-    ngtg = 0;
-    if (tg == TG_ENEMY) { for (i = 0; i < nen; i++) if (en[i].alive && g_range_ok(kind, s, 10 + i)) gtg[ngtg++] = 10 + i; }
-    else if (tg == TG_ALLY) { for (i = 0; i < S.nparty && i < 4; i++) if (p_alive(i) && g_range_ok(kind, s, i)) gtg[ngtg++] = i; }
-    else if (tg == TG_DEAD) { for (i = 0; i < S.nparty && i < 4; i++) if (!p_alive(i) && g_range_ok(kind, s, i)) gtg[ngtg++] = i; }
+    int i;
+    *em = *pmk = 0;
+    for (i = 0; i < nen; i++) if (en[i].alive && gaoe[gey[i]][gex[i]]) *em |= 1 << i;
+    for (i = 0; i < S.nparty && i < 4; i++) if (gaoe[gpy[i]][gpx[i]] && (gt_side == 2 ? !p_alive(i) : p_alive(i))) *pmk |= 1 << i;
 }
-/* kind: A_ATK / A_SKILL / A_ITEM (plan[actor] 에 이미 종류·번호가 들어 있음) */
-static void g_pick(int kind, int back)
+static int g_tile_in_range(int c, int r)
+{
+    int ac = gpx[actor], ar = gpy[actor], dc = iabs(c - ac), dr = iabs(r - ar);
+    if (c < 0 || r < 0 || c >= GN || r >= GN || gblock[r][c]) return 0;
+    if (gt_area == 3) return dc + dr == 1 || (dc == 1 && dr == 1);   /* 직선은 방향만 */
+    if (gt_melee) return (dc > dr ? dc : dr) <= gt_range;
+    return dc + dr <= gt_range;
+}
+/* kind: A_ATK / A_SKILL / A_ITEM (plan[actor] 에 종류·번호) */
+static void g_target_start(int kind, int back)
 {
     Skill *s = kind == A_SKILL ? &skills[plan[actor].sk] : kind == A_ITEM ? &items[plan[actor].sk] : NULL;
-    int tg = kind == A_ATK ? TG_ENEMY : s->target;
-    gtg_back = back;
-    if (tg == TG_ENEMIES || tg == TG_ALLIES || tg == TG_SELF) { plan[actor].tgt = tg == TG_SELF ? actor : 0; g_exec(); return; }
-    g_targets(kind, s);
-    if (!ngtg) { g_hint(tg == TG_ENEMY ? L"닿는 곳에 적이 없습니다 (먼저 이동)" : L"닿는 곳에 대상이 없습니다"); phase = P_GCMD; return; }
-    gtsel = 0;
-    {   /* 가장 가까운 것부터 */
-        int i, b = 0, bd = 99;
-        for (i = 0; i < ngtg; i++) { int d = g_man(actor, gtg[i]); if (d < bd) { bd = d; b = i; } }
-        gtsel = b;
+    int tg = kind == A_ATK ? TG_ENEMY : s->target, c, r, any = 0;
+    gt_kind = kind; gt_s = s; gt_back = back;
+    if (tg == TG_SELF) { plan[actor].tgt = actor; g_exec_plan(); return; }
+    gt_side = tg == TG_ENEMY || tg == TG_ENEMIES ? 0 : tg == TG_DEAD ? 2 : 1;
+    if (kind == A_ATK) { gt_area = 0; gt_range = 1; gt_melee = 1; }
+    else {
+        gt_area = s->area >= 0 ? s->area : (tg == TG_ENEMIES ? (s->magic ? 2 : 1) : tg == TG_ALLIES ? 2 : 0);
+        if (s->range > 0) { gt_range = s->range; gt_melee = 0; }
+        else if (kind == A_ITEM) { gt_range = gt_side == 0 ? 3 : 1; gt_melee = gt_side != 0; }
+        else if (gt_side == 0 && !s->magic) { gt_range = 1; gt_melee = 1; }
+        else { gt_range = 3; gt_melee = 0; }
     }
+    memset(grange, 0, sizeof grange);
+    for (r = 0; r < GN; r++) for (c = 0; c < GN; c++) if (g_tile_in_range(c, r)) { grange[r][c] = 1; any = 1; }
+    /* 처음 고를 칸: 범위 안 가장 가까운 대상 */
+    gt_ok = 0;
+    {
+        int i, bd = 99;
+        for (i = 0; i < nen && gt_side == 0; i++) if (en[i].alive && grange[gey[i]][gex[i]]) { int d = g_man(actor, 10 + i); if (d < bd) { bd = d; gcx = gex[i]; gcy = gey[i]; gt_ok = 1; } }
+        for (i = 0; i < S.nparty && i < 4 && gt_side; i++) if (grange[gpy[i]][gpx[i]] && (gt_side == 2 ? !p_alive(i) : p_alive(i))) { int d = g_man(actor, i); if (d < bd) { bd = d; gcx = gpx[i]; gcy = gpy[i]; gt_ok = 1; } }
+    }
+    if (!gt_ok && gt_area == 0) { g_hint(gt_side == 0 ? L"닿는 곳에 적이 없습니다 (먼저 이동)" : L"닿는 곳에 대상이 없습니다"); g_open_menu(gmenu); return; }
+    if (!any) { g_hint(L"쓸 수 있는 칸이 없습니다"); g_open_menu(gmenu); return; }
+    if (!gt_ok) { gcx = gpx[actor]; gcy = gpy[actor]; }
+    g_calc_aoe();
     phase = P_GTGT;
 }
-static void g_tgt_ok(void)
+static void g_target_ok(void)
 {
-    int t = gtg[gtsel];
+    int em, pmk, i;
+    if (!gt_ok || !grange[gcy][gcx]) { se_cancel(); return; }
+    g_calc_aoe(); g_hits(&em, &pmk);
+    if (gt_side == 0 ? !em : !pmk) { g_hint(L"범위 안에 대상이 없습니다"); return; }
     se_ok();
-    plan[actor].tgt = t >= 10 ? t - 10 : t;
-    g_exec();
+    plan[actor].tgt = -1;
+    if (gt_side == 0) { for (i = 0; i < nen; i++) if (em >> i & 1) { plan[actor].tgt = i; break; } }
+    else for (i = 0; i < 4; i++) if (pmk >> i & 1) { plan[actor].tgt = i; break; }
+    if (gt_area > 0 || (gt_s && (gt_s->target == TG_ENEMIES || gt_s->target == TG_ALLIES))) { aoe_on = 1; aoe_en = em; aoe_pt = pmk; }
+    if (gt_side == 0 && plan[actor].tgt >= 0) g_face(actor, 10 + plan[actor].tgt);
+    g_exec_plan();
+}
+/* 칸 고르기: 같은 칸을 다시 고르면 결정 */
+static void g_target_tile(int c, int r)
+{
+    if (c < 0 || r < 0 || c >= GN || r >= GN || !grange[r][c]) { phase = gt_back; if (gt_back == P_GCMD) g_open_menu(gmenu); se_cancel(); return; }
+    if (gt_ok && c == gcx && r == gcy) { g_target_ok(); return; }
+    gcx = c; gcy = r; gt_ok = 1; g_calc_aoe(); se_cur();
 }
 
-/* ---------- 명령 ---------- */
-static void g_cmd(int c)
+/* ---------- 메뉴 실행 ---------- */
+static void g_menu_do(int it)
 {
-    gbar = c;
-    switch (c) {
-    case 0:
-        if (gmoved) { g_hint(L"이번 차례에는 이미 움직였습니다"); return; }
+    if (g_item_off(it)) { g_hint(it == GI_MOVE ? L"이번 차례에는 이미 움직였습니다" : L"이번 차례에는 이미 행동했습니다"); return; }
+    switch (it) {
+    case GI_MOVE:
         g_reach(actor, 3);
         gcx = gpx[actor]; gcy = gpy[actor];
         se_ok(); phase = P_GMOVE; return;
-    case 1:
-        if (gacted) { g_hint(L"이번 차례에는 이미 행동했습니다"); return; }
-        plan[actor].kind = A_ATK; plan[actor].sk = 0; se_ok(); g_pick(A_ATK, P_GCMD); return;
-    case 2:
-        if (gacted) { g_hint(L"이번 차례에는 이미 행동했습니다"); return; }
+    case GI_ATTACK: se_ok(); g_open_menu(1); return;
+    case GI_BACK: se_cancel(); g_open_menu(0); gsel = 1; return;
+    case GI_NORMAL:
+        plan[actor].kind = A_ATK; plan[actor].sk = 0; se_ok(); g_target_start(A_ATK, P_GCMD); return;
+    case GI_SKILL:
         nlst = skill_list(pm(actor), lst);
         if (!nlst) { g_hint(L"쓸 수 있는 기술이 없습니다"); return; }
         lsel = ltop = 0; se_ok(); phase = P_SKILL; return;
-    case 3: {
+    case GI_ITEM: {
         int i;
-        if (gacted) { g_hint(L"이번 차례에는 이미 행동했습니다"); return; }
         nlst = 0;
         for (i = 0; i < S.ninv; i++) if (S.inv[i].n > 0) lst[nlst++] = S.inv[i].item;
         if (!nlst) { g_hint(L"도구가 없습니다"); return; }
         lsel = ltop = 0; se_ok(); phase = P_ITEM; return;
     }
-    case 4:                                         /* 대기: 행동 안 했으면 방어 */
+    case GI_WAIT:
         se_ok();
         if (!gacted) bp[actor].defend = 1;
         g_next(); return;
-    case 5: {
+    case GI_FLEE: {
         int i, ps = 0, es = 0, ok;
-        if (noesc) { g_hint(L"이 싸움에서는 도망칠 수 없습니다"); return; }
-        if (gacted) { g_hint(L"이번 차례에는 이미 행동했습니다"); return; }
         for (i = 0; i < S.nparty; i++) if (p_alive(i)) ps += p_spd(i);
         for (i = 0; i < nen; i++) if (en[i].alive) es += ed(i)->spd;
         ok = rnd(100) < 50 + (ps - es) * 3 + flee_try * 15;
@@ -417,7 +500,6 @@ static void g_outline(int cx, int cy, u16 c)
         fill(cx - w, cy + TH / 2 - 1 - k, 2, 1, c); fill(cx + w - 2, cy + TH / 2 - 1 - k, 2, 1, c);
     }
 }
-static int g_is_tgt(int u) { int i; for (i = 0; i < ngtg; i++) if (gtg[i] == u) return 1; return 0; }
 static void g_render(void)
 {
     int i, k, c, r, sx = shake ? ((shake & 1) ? 3 : -3) : 0;
@@ -437,7 +519,13 @@ static void g_render(void)
         if (phase == P_GMOVE && greach[r][c]) g_diamond(x, y, RGB565(60, 140, 255), 120);
         g_outline(x, y, RGB565(110, 120, 160));
     }
-    if (phase == P_GTGT) for (i = 0; i < ngtg; i++) { int x, y; g_pos(gtg[i], &c, &r); g_tile_xy(c, r, &x, &y); g_diamond(x + sx, y, gtg[i] >= 10 ? RGB565(255, 70, 70) : RGB565(70, 230, 120), 130); }
+    if (phase == P_GTGT) for (r = 0; r < GN; r++) for (c = 0; c < GN; c++) {
+        int x, y;
+        g_tile_xy(c, r, &x, &y);
+        if (grange[r][c]) g_diamond(x + sx, y, gt_side == 0 ? RGB565(200, 60, 60) : RGB565(60, 190, 110), 90);    /* 닿는 칸 */
+        if (gaoe[r][c]) g_diamond(x + sx, y, RGB565(255, 190, 60), 150 + ((tickn & 4) ? 40 : 0));                 /* 맞는 범위 */
+        if (gt_ok && c == gcx && r == gcy) g_outline(x + sx, y, (tickn & 2) ? C_WHITE : C_YEL);
+    }
     if (phase == P_GCMD || phase == P_GMOVE || phase == P_GTGT || phase == P_SKILL || phase == P_ITEM) {   /* 지금 차례인 사람 발밑 */
         int x, y; g_tile_xy(gpx[actor], gpy[actor], &x, &y); g_diamond(x + sx, y, RGB565(255, 220, 90), 90 + ((tickn & 4) ? 40 : 0));
     }
@@ -475,7 +563,7 @@ static void g_render(void)
                 int f = e->mhp > 0 ? e->hp * 26 / e->mhp : 0;
                 fill(x - 14, y + 7, 28, 4, C_BLACK); fill(x - 13, y + 8, f, 2, RGB565(240, 80, 110));
             }
-            if (phase == P_GTGT && gtg[gtsel] == u) {
+            if (phase == P_GTGT && gaoe[gey[j]][gex[j]] && gt_side == 0) {
                 int q, ty = y - e->h - 12 - ((tickn >> 1) & 3);
                 for (q = 0; q < 7; q++) fill(x - 7 + q, ty + q, 15 - q * 2, 1, C_YEL);
             }
@@ -485,7 +573,7 @@ static void g_render(void)
             for (i = -5; i <= 5; i++) blend(x - (30 - i * i) / 2, y + 2 + i / 3, 30 - i * i, 1, C_BLACK, 70);
             if (a->has) spr_draw_s(&a->ss, a->ai, spr_frame_at(&a->ss, a->ai, a->t, NULL), x, y + 4, 150, 256, a->flip, fl, 0);
             else if (a->im) img_draw_sub(a->im, 0, 0, a->im->w, a->im->h, x - 20, y - 40, 256, 0, fl, pm(u)->hp <= 0 ? 2 : 0);
-            if ((phase == P_GTGT && gtg[gtsel] == u) || ((phase == P_GCMD || phase == P_GMOVE) && actor == u)) {
+            if ((phase == P_GTGT && gt_side && gaoe[gpy[u]][gpx[u]]) || ((phase == P_GCMD || phase == P_GMOVE) && actor == u)) {
                 int q, ty = y - 76 - ((tickn >> 1) & 3);
                 for (q = 0; q < 6; q++) fill(x - 6 + q, ty + q, 13 - q * 2, 1, phase == P_GTGT ? C_YEL : C_WHITE);
             }
@@ -507,25 +595,39 @@ static void g_render(void)
         win(4, 3, GW - 8, 8 + nl * 18);
         for (i = 0; i < nl; i++) text(GW / 2, 7 + i * 18, mwin[st + i], C_WHITE, T_MID | T_SHADOW | T_CENTER);
     } else if (ghint_t) { win(4, 3, GW - 8, 24); text(GW / 2, 7, ghint, C_YEL, T_MID | T_SHADOW | T_CENTER); }
-    else if (phase == P_GMOVE) ui_tab(4, 4, L"어디로? (○ 결정  × 취소)");
-    else if (phase == P_GTGT) { int t = gtg[gtsel]; ui_tab(4, 4, t >= 10 ? en[t - 10].name : p_name(t)); }
+    else if (phase == P_GMOVE) ui_tab(4, 4, L"갈 칸을 누르세요");
+    else if (phase == P_GTGT) {
+        wchar_t t[64]; int em, pmk, n = 0, i2;
+        g_hits(&em, &pmk);
+        for (i2 = 0; i2 < 8; i2++) n += ((gt_side == 0 ? em : pmk) >> i2) & 1;
+        w_fmt(t, 64, L"%s · 대상 %d  (같은 칸을 한 번 더 = 결정)", gt_kind == A_ATK ? L"일반공격" : gt_s->name, n);
+        ui_tab(4, 4, t);
+    }
     else if (phase == P_GCMD) {
         wchar_t t[64];
         w_fmt(t, 64, L"%s 차례%s", p_name(actor), gmoved && !gacted ? L" · 이동함" : gacted ? L" · 행동함" : L"");
         ui_tab(4, 4, t);
     }
-    /* 아래: 명령줄 + 얼굴판 */
-    if (phase == P_GCMD || phase == P_GMOVE || phase == P_GTGT) {
-        static const int bimg[6] = { 3, 0, 1, 2, -1, -1 };    /* □ ○ △ × */
-        int y = sk_plate_y() - 26, cw = (GW - 4) / 6;
-        win(1, y - 3, GW - 2, 25);
-        for (i = 0; i < 6; i++) {
-            int x = 3 + i * cw, dis = (i == 0 && gmoved) || (i >= 1 && i <= 3 && gacted) || (i == 5 && (noesc || gacted));
-            Img *bi = bimg[i] >= 0 ? ui_img(bimg[i] == 0 ? L"btn0" : bimg[i] == 1 ? L"btn1" : bimg[i] == 2 ? L"btn2" : L"btn3") : NULL;
-            if (i == gbar && phase == P_GCMD) win_sel(x, y, cw - 2, 19);
-            if (bi) img_draw_sub(bi, bimg[i] == 3 ? bi->w - 19 : 0, 0, 19, bi->h, x + 1, y + (19 - bi->h) / 2, dis ? 110 : 256, 0, 0, 0);
-            text(bi ? x + 21 : x + cw / 2, y + 2, gbar_n[i], dis ? C_GRAY : RGB565(200, 210, 235), bi ? T_SHADOW : (T_SHADOW | T_CENTER));
+    /* 오른쪽: 행동 목록 (차례인 사람) */
+    if (phase == P_GCMD) {
+        static const wchar_t *nm[8] = { L"이동", L"공격", L"도구", L"대기", L"도망", L"일반공격", L"스킬", L"돌아가기" };
+        int x = GW - 112, y = 28, k2;
+        g_build_menu();
+        win(x, y, 108, 26 + ngmi * 21);
+        text(x + 54, y + 4, gmenu ? L"공격" : p_name(actor), C_YEL, T_CENTER | T_SHADOW);
+        for (k2 = 0; k2 < ngmi; k2++) {
+            int ry = y + 22 + k2 * 21, off = g_item_off(gmi[k2]);
+            wchar_t t[32];
+            if (k2 == gsel) win_sel(x + 4, ry, 100, 20);
+            if (gmi[k2] == GI_NORMAL) w_fmt(t, 32, L"일반공격 x%d", g_combo(actor)); else w_cpy(t, nm[gmi[k2]], 32);
+            text(x + 14, ry + 3, t, off ? C_GRAY : C_WHITE, T_SHADOW);
         }
+    }
+    /* 결정 / 취소 단추 (칸 고를 때) */
+    if (phase == P_GTGT || phase == P_GMOVE) {
+        int y = sk_plate_y() - 28;
+        if (phase == P_GTGT) { win(GW - 140, y, 66, 24); text(GW - 107, y + 5, L"결정", gt_ok ? C_YEL : C_GRAY, T_CENTER | T_SHADOW); }
+        win(GW - 70, y, 66, 24); text(GW - 37, y + 5, L"취소", C_WHITE, T_CENTER | T_SHADOW);
     }
     if (phase == P_SKILL || phase == P_ITEM) draw_list();
     sk_party();
@@ -538,46 +640,51 @@ static void g_cursor_move(int k)
     if (c < 0 || r < 0 || c >= GN || r >= GN) return;
     gcx = c; gcy = r; se_cur();
 }
+static void g_target_move(int k)
+{
+    int c = gcx + (k == K_RIGHT) - (k == K_LEFT), r = gcy + (k == K_DOWN) - (k == K_UP);
+    if (c < 0 || r < 0 || c >= GN || r >= GN) return;
+    gcx = c; gcy = r; gt_ok = grange[r][c]; g_calc_aoe(); se_cur();
+}
 static int g_key(int k)
 {
     if (k == K_SOFTR) k = K_OK;
     if (k == K_SOFTL) k = K_BACK;
     switch (phase) {
     case P_GCMD:
-        if (k == K_SQR) g_cmd(0);
-        else if (k == K_OK) g_cmd(gbar);
-        else if (k == K_TRI) g_cmd(2);
-        else if (k == K_BACK) g_cmd(3);
-        else if (k == K_MENU) g_cmd(4);
-        else if (k == K_LOG) g_cmd(5);
-        else if (k == K_LEFT || k == K_UP) { gbar = (gbar + 5) % 6; se_cur(); }
-        else if (k == K_RIGHT || k == K_DOWN) { gbar = (gbar + 1) % 6; se_cur(); }
+        g_build_menu();
+        if (k == K_UP) { gsel = (gsel + ngmi - 1) % ngmi; se_cur(); }
+        else if (k == K_DOWN) { gsel = (gsel + 1) % ngmi; se_cur(); }
+        else if (k == K_OK) g_menu_do(gmi[gsel]);
+        else if (k == K_BACK) { if (gmenu) { se_cancel(); g_open_menu(0); gsel = 1; } }
+        else if (k == K_SQR) g_menu_do(GI_MOVE);
+        else if (k == K_TRI) g_menu_do(GI_SKILL);
+        else if (k == K_MENU) g_menu_do(GI_WAIT);
         return 1;
     case P_GMOVE:
         if (k >= K_UP && k <= K_RIGHT) g_cursor_move(k);
         else if (k == K_OK || k == K_SQR) {
             if (!greach[gcy][gcx] || (gcx == gpx[actor] && gcy == gpy[actor])) { se_cancel(); return 1; }
             se_ok(); g_walk_to(actor, gcx, gcy);
-        } else if (k == K_BACK) { phase = P_GCMD; se_cancel(); }
+        } else if (k == K_BACK) { se_cancel(); g_open_menu(0); }
         return 1;
     case P_GTGT:
-        if (k == K_LEFT || k == K_UP) { gtsel = (gtsel + ngtg - 1) % ngtg; se_cur(); }
-        else if (k == K_RIGHT || k == K_DOWN) { gtsel = (gtsel + 1) % ngtg; se_cur(); }
-        else if (k == K_OK) g_tgt_ok();
-        else if (k == K_BACK) { phase = gtg_back; se_cancel(); }
+        if (k >= K_UP && k <= K_RIGHT) g_target_move(k);
+        else if (k == K_OK) g_target_ok();
+        else if (k == K_BACK) { se_cancel(); if (gt_back == P_GCMD) g_open_menu(gmenu); else phase = gt_back; }
         return 1;
     case P_SKILL: case P_ITEM:
-        if (k == K_BACK) { phase = P_GCMD; se_cancel(); return 1; }
+        if (k == K_BACK) { se_cancel(); g_open_menu(phase == P_SKILL ? 1 : 0); return 1; }
         if (k == K_OK) {
             int id = lst[lsel];
             Skill *s = phase == P_SKILL ? &skills[id] : &items[id];
             if (phase == P_SKILL && pm(actor)->sp < s->sp) { se_cancel(); return 1; }
             se_ok();
             plan[actor].kind = phase == P_SKILL ? A_SKILL : A_ITEM; plan[actor].sk = id;
-            g_pick(plan[actor].kind, phase);
+            g_target_start(plan[actor].kind, phase);
             return 1;
         }
-        return 0;                                   /* 위아래는 원래 목록 처리 */
+        return 0;
     case P_GWALK: case P_GAFTER:
         return 1;
     }
@@ -609,10 +716,13 @@ static int g_hit_unit(int x, int y)
 static int g_tap(int x, int y)
 {
     int c, r, u;
+#ifdef RPGDBG
+    fprintf(stderr, "gtap %d %d ph=%d\n", x, y, phase);
+#endif
     if (phase == P_MSG) { mtimer = 0; return 1; }
     if (phase == P_SKILL || phase == P_ITEM) {
         int ly = GH - 50 - 106, ry = ly + 22;
-        if (y < ly) { phase = P_GCMD; se_cancel(); return 1; }
+        if (y < ly) { se_cancel(); g_open_menu(phase == P_SKILL ? 1 : 0); return 1; }
         if (y >= ry && y < ry + 4 * 18) {
             int rr = ltop + (y - ry) / 18;
             if (rr < nlst) { if (rr == lsel) g_key(K_OK); else { lsel = rr; se_cur(); } }
@@ -621,41 +731,44 @@ static int g_tap(int x, int y)
         return 1;
     }
     if (phase == P_GWALK || phase == P_GAFTER || phase == P_END) return 1;
-    {   /* 명령줄 */
-        int by = sk_plate_y() - 26;
-        if ((phase == P_GCMD || phase == P_GMOVE || phase == P_GTGT) && y >= by - 4 && y < by + 22) {
-            int i = (x - 3) / ((GW - 4) / 6);
-            if (i < 0) i = 0; if (i > 5) i = 5;
-            phase = P_GCMD; g_cmd(i);
+    /* 결정 / 취소 단추 */
+    if (phase == P_GTGT || phase == P_GMOVE) {
+        int by = sk_plate_y() - 28;
+        if (y >= by - 4 && y < by + 28) {
+            if (x >= GW - 74) { se_cancel(); if (phase == P_GMOVE || gt_back == P_GCMD) g_open_menu(phase == P_GMOVE ? 0 : gmenu); else phase = gt_back; return 1; }
+            if (phase == P_GTGT && x >= GW - 144) { g_target_ok(); return 1; }
+        }
+    }
+    if (y >= sk_plate_y() - 2) return 1;          /* 얼굴판 */
+    /* 오른쪽 행동 목록 */
+    if (phase == P_GCMD) {
+        int mx = GW - 112, my = 28;
+        g_build_menu();
+        if (x >= mx - 4 && y >= my + 18 && y < my + 22 + ngmi * 21 + 2) {
+            int k = (y - my - 22) / 21;
+            if (k < 0) k = 0; if (k >= ngmi) k = ngmi - 1;
+            gsel = k; g_menu_do(gmi[k]);
             return 1;
         }
-        if (y >= sk_plate_y() - 2) return 1;      /* 얼굴판 */
     }
     u = g_hit_unit(x, y);
     g_scr2tile(x, y, &c, &r);
     if (phase == P_GTGT) {
-        int i;
-        for (i = 0; i < ngtg; i++) if (gtg[i] == u) { if (gtsel == i) g_tgt_ok(); else { gtsel = i; se_cur(); } return 1; }
-        phase = gtg_back; se_cancel();
+        if (u >= 0) { int uc, ur; g_pos(u, &uc, &ur); if (grange[ur][uc]) { c = uc; r = ur; } }
+        g_target_tile(c, r);
         return 1;
     }
     if (phase == P_GMOVE) {
         if (c >= 0 && r >= 0 && c < GN && r < GN && greach[r][c] && !(c == gpx[actor] && r == gpy[actor])) { gcx = c; gcy = r; se_ok(); g_walk_to(actor, c, r); }
-        else { phase = P_GCMD; se_cancel(); }
+        else { se_cancel(); g_open_menu(0); }
         return 1;
     }
     if (phase == P_GCMD) {
-        /* 적을 누르면 바로 공격 (닿으면), 빈 칸을 누르면 바로 이동 */
-        if (u >= 10) {
-            if (gacted) { g_hint(L"이번 차례에는 이미 행동했습니다"); return 1; }
-            if (g_cheb(actor, u) <= 1) { plan[actor].kind = A_ATK; plan[actor].tgt = u - 10; se_ok(); g_exec(); }
-            else g_hint(L"너무 멉니다 (□ 이동으로 다가가세요)");
-            return 1;
-        }
+        /* 바로가기: 붙어 있는 적을 누르면 일반공격, 갈 수 있는 빈 칸을 누르면 이동 */
+        if (u >= 10 && !gacted && g_cheb(actor, u) <= 1) { plan[actor].kind = A_ATK; plan[actor].tgt = u - 10; se_ok(); g_exec_plan(); return 1; }
         if (u < 0 && c >= 0 && r >= 0 && c < GN && r < GN && !gmoved) {
             g_reach(actor, 3);
             if (greach[r][c] && !(c == gpx[actor] && r == gpy[actor])) { se_ok(); g_walk_to(actor, c, r); }
-            else g_hint(L"그곳까지는 갈 수 없습니다");
             return 1;
         }
     }
@@ -668,7 +781,7 @@ int battle_autokey(void)
     int i;
     if (!grid) return K_OK;
     if (phase == P_GCMD) {
-        if (!gacted) for (i = 0; i < nen; i++) if (en[i].alive && g_cheb(actor, 10 + i) <= 1) { gbar = 1; return K_OK; }
+        if (!gacted) for (i = 0; i < nen; i++) if (en[i].alive && g_cheb(actor, 10 + i) <= 1) { plan[actor].kind = A_ATK; plan[actor].tgt = i; g_exec_plan(); return -1; }
         if (!gmoved) {
             int t = -1, bd = 99, c, r, bc = -1, br = -1, bb = 999;
             for (i = 0; i < nen; i++) if (en[i].alive) { int d = g_man(actor, 10 + i); if (d < bd) { bd = d; t = i; } }
@@ -676,10 +789,12 @@ int battle_autokey(void)
             for (r = 0; r < GN; r++) for (c = 0; c < GN; c++) if (greach[r][c] && t >= 0) { int d = iabs(c - gex[t]) + iabs(r - gey[t]); if (d < bb && d > 0) { bb = d; bc = c; br = r; } }
             if (bc >= 0 && !(bc == gpx[actor] && br == gpy[actor])) { g_walk_to(actor, bc, br); return -1; }
         }
-        return K_MENU;
+        g_menu_do(GI_WAIT); return -1;
     }
     if (phase == P_GTGT) return K_OK;
     if (phase == P_GMOVE) return K_BACK;
     if (phase == P_GWALK || phase == 24) return -1;
     return K_OK;
 }
+
+int battle_list_open(void) { return phase == P_SKILL || phase == P_ITEM; }
