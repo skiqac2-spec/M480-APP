@@ -18,7 +18,9 @@ static int wstate, wtimer;
 /* ---------- 장면 ---------- */
 typedef struct { wchar_t name[NAMEMAX], ex[NAMEMAX]; int pos, on; } Slot;
 static Slot sl[4];
-static wchar_t bgname[NAMEMAX], speaker[NAMEMAX];
+static wchar_t bgname[NAMEMAX], speaker[NAMEMAX], last_bg[NAMEMAX];
+/* 마지막으로 보인 진짜 배경 (검정 제외): 이벤트에서 이어지는 전투의 배경으로 씀 */
+const wchar_t *vn_last_bg(void) { return last_bg; }
 static wchar_t pend_voice[NAMEMAX];    /* @음성 -> 다음 대사에서 재생 */
 static u16 scene[GWMAX * GHMAX], prev[GWMAX * GHMAX];
 static int sdirty = 1, trans, trans_len, shake, flash;
@@ -234,6 +236,78 @@ static int slot_x(int pos, int w)
     int cx = pos == 0 ? GW * 27 / 100 : pos == 2 ? GW * 73 / 100 : GW / 2;
     return cx - w / 2;
 }
+/* ---------- 이벤트 CG (카메라 이동) ----------
+   @CG 이름 x0 y0 x1 y1 [논리너비 논리높이] : 그림의 (x0,y0)-(x1,y1) 범위를 화면 가득
+   @CG이동 x0 y0 x1 y1 초  /  @CG끝 */
+static int w_atof10(const wchar_t *t)     /* "2.4" -> 24 */
+{
+    int v = 0, f = -1, neg = 0;
+    if (*t == '-') { neg = 1; t++; }
+    for (; *t; t++) {
+        if (*t == '.') { if (f >= 0) break; f = 0; continue; }
+        if (*t < '0' || *t > '9') break;
+        if (f >= 0) { if (f < 1) { v = v * 10 + (*t - '0'); f++; } }
+        else v = v * 10 + (*t - '0');
+    }
+    if (f <= 0) v *= 10;
+    return neg ? -v : v;
+}
+static wchar_t cg_name[NAMEMAX];
+static int cg_on, cg_lw = 1280, cg_lh = 720, cg_t, cg_len;
+static int cg_a[4], cg_b[4];          /* 움직이기 전/후 범위 */
+static void cg_rect(int *r)
+{
+    int k;
+    for (k = 0; k < 4; k++) r[k] = cg_len > 0 && cg_t < cg_len ? cg_a[k] + (cg_b[k] - cg_a[k]) * cg_t / cg_len : cg_b[k];
+}
+static void cg_draw(void)
+{
+    Img *im = img_get(L"cg", cg_name, FIT_NONE, 0, 0);
+    int r[4], tx, ty, tw, th, s256;
+    if (!im) return;
+    cg_rect(r);
+    /* 논리 좌표 -> 그림 좌표 */
+    tx = r[0] * im->w / cg_lw; ty = r[1] * im->h / cg_lh;
+    tw = (r[2] - r[0] + 1) * im->w / cg_lw; th = (r[3] - r[1] + 1) * im->h / cg_lh;
+    if (tw < 8) tw = 8; if (th < 8) th = 8;
+    /* 원작 화면(16:9)을 자르지 않고 가로에 맞춤. 글상자 위 공간 가운데 */
+    s256 = GW * 256 / tw; if (th * s256 / 256 > GH) s256 = GH * 256 / th;
+    {
+        int dw = tw * s256 / 256, dh = th * s256 / 256, y = (GH - 76 - dh) / 2;
+        if (y < 0) y = 0;
+        fill(0, 0, GW, GH, C_BLACK);
+        img_draw_sub_s(im, tx, ty, tw, th, (GW - dw) / 2, y, s256, 256, 0, 0, 0);
+    }
+}
+
+/* ---------- 감정 아이콘 (땀·화남·? 등): @감정 인물 번호 ---------- */
+static int emo_id[4], emo_t[4];
+static void emo_draw(void)
+{
+    int i;
+    for (i = 0; i < 4; i++) {
+        Img *ic;
+        wchar_t nm[16];
+        int x, y, t = emo_t[i], sc;
+        if (!t || !sl[i].on || !face[i].drawn) continue;
+        w_fmt(nm, 16, L"emo_%d", emo_id[i]);
+        ic = ui_img(nm);
+        if (!ic) continue;
+        if (face[i].ok) {      /* 얼굴 옆 위 (오른쪽 눈 바깥) */
+            x = fxs(&face[i], face[i].eye[1][2]) + 4;
+            y = fys(&face[i], face[i].eye[1][1]) - (fys(&face[i], face[i].eye[1][3]) - fys(&face[i], face[i].eye[1][1])) * 3 - ic->h / 2;
+        } else { x = face[i].dx + face[i].dw * 62 / 100; y = face[i].dy + face[i].dh / 12; }
+        {
+            int age = 34 - t;                       /* 커지며 나타났다가 살짝 흔들림 */
+            sc = age < 4 ? 150 + age * 30 : 256;
+            if (age >= 4 && age < 10) y -= (age & 1);
+        }
+        if (x + ic->w > GW) x = GW - ic->w;
+        if (y < 2) y = 2;
+        img_draw_sub_s(ic, 0, 0, ic->w, ic->h, x + ic->w / 2 - ic->w * sc / 512, y + ic->h / 2 - ic->h * sc / 512, sc, t < 6 ? t * 42 : 256, 0, 0, 0);
+    }
+}
+
 static void compose(void)
 {
     Img *b = NULL;
@@ -274,6 +348,7 @@ static void compose(void)
         }
     }
     for (i = 0; i < 4; i++) if (sl[i].on && face[i].ok && face[i].drawn) face_sample(&face[i]);
+    if (cg_on) { cg_draw(); for (i = 0; i < 4; i++) face[i].drawn = 0; }
     FB = save;
     sdirty = 0;
 }
@@ -303,6 +378,7 @@ void vn_scene_render(void)
             int talk = wstate == W_TEXT && (treveal < tpagechars || snd_voice_playing()) && ((tickn >> 2) & 1);
             for (i = 0; i < 4; i++) if (sl[i].on) face_draw(&face[i], talk && speaker[0] && w_eq(sl[i].name, speaker));
         }
+        emo_draw();
     }
     if (shake) {
         int dx = (shake & 1) ? 4 : -4, y;
@@ -496,6 +572,36 @@ static int exec_line(void)
         if (is_cmd(cmd, L"음성", L"voice")) { if (n > 1) w_cpy(pend_voice, t[1], NAMEMAX); return 1; }
         if (is_cmd(cmd, L"효과음", L"se")) { if (n > 1 && !vn_skip) play_se_name(t[1]); return 1; }
         if (is_cmd(cmd, L"흔들기", L"shake")) { if (!vn_skip) shake = 8; return 1; }
+        if (is_cmd(cmd, L"감정", L"emote")) {
+            int i = n > 2 ? slot_find(t[1]) : -1;
+            if (i >= 0 && !vn_skip) { emo_id[i] = w_atoi(t[2]); emo_t[i] = 34; }
+            return 1;
+        }
+        if (is_cmd(cmd, L"CG", NULL)) {
+            int k;
+            if (n < 2) { cg_on = 0; mark(8); return 1; }
+            w_cpy(cg_name, t[1], NAMEMAX);
+            cg_lw = n > 7 ? w_atoi(t[6]) : 1280; cg_lh = n > 7 ? w_atoi(t[7]) : 720;
+            if (cg_lw < 16) cg_lw = 1280; if (cg_lh < 16) cg_lh = 720;
+            for (k = 0; k < 4; k++) cg_b[k] = n > 5 ? w_atoi(t[2 + k]) : (k == 2 ? cg_lw - 1 : k == 3 ? cg_lh - 1 : 0);
+            memcpy(cg_a, cg_b, sizeof cg_a);
+            cg_t = cg_len = 0; cg_on = 1;
+            mark(12);
+            return 1;
+        }
+        if (is_cmd(cmd, L"CG이동", NULL)) {
+            int k, r[4];
+            if (!cg_on || n < 5) return 1;
+            cg_rect(r);
+            memcpy(cg_a, r, sizeof r);
+            for (k = 0; k < 4; k++) cg_b[k] = w_atoi(t[1 + k]);
+            cg_len = n > 5 ? (int)(w_atof10(t[5]) * 2) : 20;     /* 초 x 20틱 (atof10: 10배 정수) */
+            if (cg_len < 1 || vn_skip) cg_len = 0;
+            cg_t = 0;
+            sdirty = 1;
+            return 1;
+        }
+        if (is_cmd(cmd, L"CG끝", NULL)) { cg_on = 0; mark(12); return 1; }
         if (is_cmd(cmd, L"플래시", L"flash")) {
             flash_c = C_WHITE;
             if (n > 1 && w_eq(t[1], L"빨강")) flash_c = C_RED;
@@ -685,12 +791,14 @@ void vn_set_bg(const wchar_t *n)
 {
     if (w_eq(bgname, n)) return;
     w_cpy(bgname, n, NAMEMAX);
+    if (!w_eq(n, L"검정") && !w_eq(n, L"흰색")) w_cpy(last_bg, n, NAMEMAX);
     mark(8);
 }
 void vn_reset(void)
 {
     memset(sl, 0, sizeof(sl));
     bgname[0] = speaker[0] = 0;
+    cg_on = 0; memset(emo_t, 0, sizeof emo_t);
     wstate = W_NONE; nq = 0; nch = 0;
     vn_auto = vn_skip = vn_hide = 0;
     pend_voice[0] = 0;
@@ -831,6 +939,8 @@ int vn_tick(void)
         if ((tickn & 7) == 0) r = 1;   /* ▼ 깜빡임 */
     }
     if (wstate == W_CHOICE && (tickn & 7) == 0) r = 1;
+    if (cg_on && cg_len && cg_t < cg_len) { cg_t++; sdirty = 1; r = 1; }
+    { int i; for (i = 0; i < 4; i++) if (emo_t[i]) { emo_t[i]--; r = 1; } }
     if (!G.no_live) {
         if (face_tick()) r = 1;
         if (wstate == W_TEXT && (treveal < tpagechars || snd_voice_playing()) && (tickn & 3) == 0) r = 1;   /* 입 */

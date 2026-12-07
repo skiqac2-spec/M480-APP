@@ -384,7 +384,11 @@ static void start_battle(int b, int boss)
     last_battle = b;
     waiting = 1;
     { extern int battle_force_tf; if (B->f[k][0] >= 56 && B->f[k][0] <= 58) battle_force_tf = 1; }
-    battle_start(list, boss, battle_bg(B->bg), boss, boss ? G.bgm_boss : NULL);
+    {   /* 이벤트에서 바로 이어지는 전투(필드 밖)는 방금 이벤트의 배경에서 싸움 */
+        extern const wchar_t *vn_last_bg(void);
+        const wchar_t *bgn = mode != M_FIELD && vn_last_bg()[0] ? vn_last_bg() : battle_bg(B->bg);
+        battle_start(list, boss, bgn, boss, boss ? G.bgm_boss : NULL);
+    }
 }
 void rpg_battle_done(int won)
 {

@@ -61,7 +61,14 @@ void box(int x, int y, int w, int h, u16 c)
 /* ---------- UI 스킨: games\게임\ui (또는 games\_공통\ui) 의 그림으로 창·선택막대 그리기 ---------- */
 static int skin_state;          /* 0 모름, 1 있음, -1 없음 */
 void ui_skin_reset(void) { skin_state = 0; }
-Img *ui_img(const wchar_t *name) { return img_get(L"ui", name, FIT_NONE, 0, 0); }
+Img *ui_img(const wchar_t *name)
+{
+    wchar_t n[64];
+    int i, j = 0;
+    for (i = 0; name[i] && j < 63; i++) if (name[i] != ' ') n[j++] = name[i];   /* "퍼플 하트" -> "퍼플하트" */
+    n[j] = 0;
+    return img_get(L"ui", n, FIT_NONE, 0, 0);
+}
 int ui_skin(void)
 {
     if (!skin_state) skin_state = ui_img(L"win") ? 1 : -1;
@@ -404,7 +411,7 @@ Img *img_get(const wchar_t *sub, const wchar_t *name, int fit, int bw, int bh)
     c->fit = fit; c->bw = bw; c->bh = bh; c->used = use_clock;
     if (!find_media(path, sub, name, 0)) {
         c->missing = 1;
-        err_add(L"그림 파일 없음: %s\\%s (.png/.jpg)", sub, name);
+        if (!w_eq(sub, L"ui")) err_add(L"그림 파일 없음: %s\\%s (.png/.jpg)", sub, name);   /* ui 꾸밈 그림은 없어도 됨 */
         return NULL;
     }
     plat_fstat(path, &sz, &mt);
@@ -498,7 +505,7 @@ void img_draw_sub(Img *im, int sx, int sy, int sw, int sh, int x, int y, int alp
 /* 크기를 바꿔 그리기 (scale: 256 = 원래 크기, 가까운 점) */
 void img_draw_sub_s(Img *im, int sx, int sy, int sw, int sh, int x, int y, int scale, int alpha, int flip, u16 flash, int dim)
 {
-    int dw, dh, i, j;
+    int dw, dh, i, j, i0, i1;
     u32 dm = dim == 0 ? 32 : dim == 1 ? 21 : dim == 2 ? 14 : 8;
     static short mx[GWMAX];
     if (!im || scale <= 0) return;
@@ -507,14 +514,17 @@ void img_draw_sub_s(Img *im, int sx, int sy, int sw, int sh, int x, int y, int s
     if (alpha <= 0 || sw <= 0 || sh <= 0) return;
     dw = sw * scale / 256; dh = sh * scale / 256;
     if (dw <= 0 || dh <= 0) return;
-    for (i = 0; i < dw && i < GWMAX; i++) { int xx = x + i, u = i * 256 / scale; if (flip) u = sw - 1 - u; mx[i] = (short)(xx < 0 || xx >= GW || u < 0 || u >= sw || sx + u >= im->w ? -1 : sx + u); }
+    /* 화면에 들어오는 열만 (i0..i1), 각 열의 원본 x */
+    i0 = x < 0 ? -x : 0; i1 = x + dw > GW ? GW - x : dw;
+    if (i1 - i0 > GWMAX) i1 = i0 + GWMAX;
+    for (i = i0; i < i1; i++) { int u = (int)((long long)i * 256 / scale); if (flip) u = sw - 1 - u; mx[i - i0] = (short)(u < 0 || u >= sw || sx + u >= im->w ? -1 : sx + u); }
     for (j = 0; j < dh; j++) {
-        int yy = y + j, v = sy + j * 256 / scale;
+        int yy = y + j, v = sy + (int)((long long)j * 256 / scale);
         const u16 *s; const u8 *a; u16 *d;
-        if (yy < 0 || yy >= GH || v >= im->h) continue;
+        if (yy < 0 || yy >= GH || v >= im->h || v < 0) continue;
         s = im->px + v * im->w; a = im->a ? im->a + v * im->w : NULL; d = FB + yy * GW;
-        for (i = 0; i < dw && i < GWMAX; i++) {
-            int u = mx[i]; u32 av; u16 c;
+        for (i = i0; i < i1; i++) {
+            int u = mx[i - i0]; u32 av; u16 c;
             if (u < 0) continue;
             av = a ? a[u] : 255;
             if (!av) continue;
