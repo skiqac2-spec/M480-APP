@@ -46,7 +46,7 @@ static void fset(int i, int v) { if (i < 0 || i >= 10000) return; if (v) R.flag[
 
 static const wchar_t *cont_name(int c)
 {
-    static const wchar_t *n[] = { L"", L"플래니튠", L"린박스", L"라스테이션", L"르위" };
+    static const wchar_t *n[] = { L"", L"플라네튠", L"린박스", L"라스테이션", L"르위" };
     return c >= 1 && c <= 4 ? n[c] : L"";
 }
 static const wchar_t *cont_bg(int c)
@@ -531,7 +531,7 @@ static void open_info(void)
     run_rules();
     if (mode == M_WORLD) { nwlist = info_list(wlist, 256); wm = WM_INFO; }
 }
-/* 대륙 개방: 원작 이야기 순서 (플래니튠 -> 라스테이션 -> 린박스 -> 르위) */
+/* 대륙 개방: 원작 이야기 순서 (플라네튠 -> 라스테이션 -> 린박스 -> 르위) */
 static int cont_open(int c) { return c == 1 || (c == 3 && fget(3035)) || (c == 2 && fget(3145)) || (c == 4 && fget(3238)) || R.app[c] == 9; }
 static void move_list(void)
 {
