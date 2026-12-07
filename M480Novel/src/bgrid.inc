@@ -834,11 +834,12 @@ int battle_autokey(void)
 
 int battle_list_open(void) { return phase == P_SKILL || phase == P_ITEM; }
 
+int battle_hits(void) { return b_hits; }
 #ifdef RPGDBG
 void battle_dbg(void)
 {
     int i;
-    fprintf(stderr, "BDBG phase %d ret %d actor %d gcur %d ngord %d moved %d acted %d nmq %d grid %d\n", phase, ret_phase, actor, gcur, ngord, gmoved, gacted, nmq, grid);
+    fprintf(stderr, "BDBG phase %d ret %d actor %d gcur %d ngord %d moved %d acted %d nmq %d grid %d walk who%d n%d i%d t%d side%d endstate%d\n", phase, ret_phase, actor, gcur, ngord, gmoved, gacted, nmq, grid, gwalk_who, gwalk_n, gwalk_i, gwalk_t, side, endstate);
     for (i = 0; i < nen; i++) fprintf(stderr, "  en%d alive %d hp %d at %d,%d\n", i, en[i].alive, en[i].hp, gex[i], gey[i]);
     for (i = 0; i < S.nparty && i < 4; i++) fprintf(stderr, "  p%d alive %d at %d,%d\n", i, p_alive(i), gpx[i], gpy[i]);
 }

@@ -183,7 +183,7 @@ static int iey_x, iey_y;                 /* 높이 1 이 쿼터뷰 그림에서 
 /* 높이 지도 (반 해상도, 0=못 감, 128=기준 바닥) 와 점프 */
 static u8 *fhg; static int fhg_w, fhg_h;
 static int az, ajv, air, camz;           /* camz: 화면이 따라가는 높이(점프 중엔 천천히) */                 /* 주인공 높이(단위x16), 위아래 속도, 공중 */
-#define STEPH 4                          /* 그냥 걸어서 넘는 높이 */
+#define STEPH 8          /* 걸어서 오를 수 있는 높이 (원작처럼 계단·턱은 그냥 걸어 오름) */
 #define JUMPH 13                         /* 점프로 올라서는 높이 */
 #define GRAV 5
 #define JUMPV 46
@@ -236,6 +236,7 @@ static int match1(Rule *r, Scan *s)
     default: return 0;
     }
     if (r->c1t == 201) { if (cond(201, r->c1v) != (r->c1f ? 0 : 1)) return 0; }
+    else if (r->c1t == 9) { if (!cond(9, r->c1v)) return 0; }      /* '지금 대륙이 N' (세 번째 값은 안 씀) */
     else if (r->c1t && cond(r->c1t, r->c1v) != (r->c1f ? 1 : 0)) return 0;
     if (r->c2t == 202 || r->c2t == 201) { if (!cond(r->c2t, r->c2v)) return 0; }
     else if (r->c2t && cond(r->c2t, r->c2v) != (r->c2f > 0 ? 1 : 0)) return 0;
@@ -277,7 +278,7 @@ static int exec(Rule *r)
     case 5: sub_add(r->v1); return 0;
     case 6: return 0;                                 /* 시스템 변수 (연출용) */
     case 8: fset(4500 + r->v1, 1); return 0;          /* 던전 진행 플래그 */
-    case 9: pend_move = r->v1; return 0;
+    case 9: pend_move = r->v1; { extern void rpg_auto_mark_done(int); rpg_auto_mark_done(cur_dun); } return 0;
     case 10: pend_dun = r->v1; return 0;              /* 던전으로 바로 이동 */
     case 11: start_battle(r->v1, 1); return 1;
     case 12: fset(r->v1, r->v2); return 0;
@@ -342,6 +343,7 @@ static void play_event(int e)
 #ifdef RPGDBG
     fprintf(stderr, "EVENT %d\n", e);
 #endif
+    { extern void rpg_auto_reset(void); rpg_auto_reset(); }
     if (e >= MAXEV || !evtitle[e]) return;          /* 스크립트 없는 진행 번호: 표시만 */
     f[0] = 'e'; f[1] = (wchar_t)('0' + e / 1000 % 10); f[2] = (wchar_t)('0' + e / 100 % 10);
     f[3] = (wchar_t)('0' + e / 10 % 10); f[4] = (wchar_t)('0' + e % 10); f[5] = 0;
@@ -1353,7 +1355,7 @@ static void path_tick(void)
     int d;
     if (iwpath >= nwpath) return;
 #ifdef RPGDBG
-    { static int c; if (getenv("NVPDBG") && cur_dun == 8 && c++ < 400) fprintf(stderr, "PT %d/%d d%d j%d sub%d pos %d,%d az %d air %d menu %d fmsg %d g %d\n", iwpath, nwpath, wpath[iwpath], wjump[iwpath], wsub, px_, py_, az, air, field_menu, fmsg_t, hat(px_ + PX6[wpath[iwpath]], py_ + PY6[wpath[iwpath]])); }
+    { static int c; if (getenv("NVPDBG") && cur_dun == atoi(getenv("NVPDBG")) && c++ < 400) fprintf(stderr, "PT %d/%d d%d j%d sub%d pos %d,%d az %d air %d menu %d fmsg %d g %d\n", iwpath, nwpath, wpath[iwpath], wjump[iwpath], wsub, px_, py_, az, air, field_menu, fmsg_t, hat(px_ + PX6[wpath[iwpath]], py_ + PY6[wpath[iwpath]])); }
 #endif
     if (field_menu || fmsg_t > 20) return;
     d = wpath[iwpath];
@@ -1366,6 +1368,11 @@ static void path_tick(void)
     {
         int ox = px_, oy = py_;
         field_step(PX6[d] / 2, PY6[d] / 2);   /* 한 칸(6)을 두 번에 나눠 부드럽게 */
+        if (px_ == ox && py_ == oy && mode == M_FIELD && !wsub && walkable(px_ + PX6[d], py_ + PY6[d])) {
+            /* 대각선 반 걸음이 벽 모서리에 걸림: 길찾기가 확인한 다음 칸으로 바로 */
+            field_step(PX6[d], PY6[d]);
+            if (px_ != ox || py_ != oy) wsub = 1;
+        }
         if (px_ == ox && py_ == oy && mode == M_FIELD) { nwpath = iwpath = wsub = 0; held_dir = 0; return; }   /* 막힘 */
     }
     if (mode != M_FIELD) { nwpath = iwpath = wsub = 0; held_dir = 0; return; }
@@ -1484,6 +1491,8 @@ void rpg_after_load(int where)
 #ifdef RPGDBG
 /* ---------- 시험용 자동 진행 (하네스 전용) ---------- */
 static u8 avis[120], a_done[MAXDUN];
+void rpg_auto_reset(void) { memset(a_done, 0, sizeof a_done); }
+void rpg_auto_mark_done(int d) { if (d > 0 && d < MAXDUN) a_done[d] = 1; }   /* 이야기가 던전 밖으로 내보냄: 시험 자동 진행용 */
 static int a_lock = -1, a_lockput, a_tx, a_ty, a_lockn;
 static int a_dun = -1, a_info_gen = -1, a_gen, a_mode;
 static int a_bfs(int tx, int ty)
@@ -1581,18 +1590,18 @@ int rpg_autokey(void)
     if (mode == M_WORLD) {
         int tmp[256], target, i, n;
         if (wm == WM_TOP) {
-            { static int cnt; if (++cnt % 300 == 1) { int j, ne = event_list(tmp, 64); fprintf(stderr, "AUTO-TOP cont%d ev%d:", R.cont, ne); for (j = 0; j < ne; j++) fprintf(stderr, " %d", tmp[j]); for (j = 3237; j <= 3244; j++) fprintf(stderr, " f%d=%d", j, fget(j)); for (j = 0; j < R.ninfo; j++) if (R.info[j] == 240) fprintf(stderr, " has240@%d", j); fprintf(stderr, "\n"); } }
+            { static int cnt; if (++cnt % 300 == 1) { int j, ne = event_list(tmp, 64); fprintf(stderr, "AUTO-TOP cont%d ev%d:", R.cont, ne); for (j = 0; j < ne; j++) fprintf(stderr, " %d", tmp[j]); for (j = 3237; j <= 3244; j++) fprintf(stderr, " f%d=%d", j, fget(j)); for (j = 0; j < R.ninfo; j++) if (R.info[j] == 240) fprintf(stderr, " has240@%d", j); fprintf(stderr, " d27 open%d cont%d clear%d done%d\n", R.dopen[27], R.dcont[27], R.dclear[27], a_done[27]); } }
             n = info_list(tmp, 256);
             target = -1;
             if (event_list(tmp + 128, 64)) target = 0;
             else { for (i = 0; i < n && i < 128; i++) if (!fget(3000 + tmp[i])) target = 1; }
             if (target < 0 && a_info_gen != a_gen) target = 1;
-            if (target < 0) { int c; for (c = 1; c <= 4; c++) if (c != R.cont && cont_open(c) && R.app[c] != 9) target = 3; }
-            if (target < 0) {
+            if (target < 0) {                /* 열린 던전이 먼저, 그다음 안 가 본 대륙 */
                 n = dun_list(tmp, 64);
-                target = 3;
                 for (i = 0; i < n; i++) if (!R.dclear[tmp[i]] && !a_done[tmp[i]]) target = 2;
             }
+            if (target < 0) { int c; for (c = 1; c <= 4; c++) if (c != R.cont && cont_open(c) && R.app[c] != 9) target = 3; }
+            if (target < 0) target = 3;
             if (wsel != target) return wsel < target ? K_DOWN : K_UP;
             fprintf(stderr, "AUTO-WORLD cont%d pick %d\n", R.cont, target);
             if (target == 1) a_info_gen = a_gen;
