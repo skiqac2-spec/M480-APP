@@ -288,7 +288,8 @@ static void layout_side(void)
 }
 
 int battle_force_tf;
-int battle_first;                 /* 필드에서: 1 선제공격(우리가 먼저 침) 2 기습(적이 먼저 침) */
+int battle_first;
+static int b_hits;              /* 누가 누구를 친 횟수 (막힌 전투 알아채기) */                 /* 필드에서: 1 선제공격(우리가 먼저 침) 2 기습(적이 먼저 침) */
 static int first_kind;
 void battle_start(const wchar_t *list, int isboss, const wchar_t *bg, int noescape, const wchar_t *bgm)
 {
@@ -356,6 +357,7 @@ static void hit_enemy(int j, int dmg, const wchar_t *se)
     if (dmg < 0) dmg = 0;
 #ifdef RPGDBG
     fprintf(stderr, "  E%d <- %d\n", j, dmg);
+    b_hits++;
 #endif
     en[j].hp -= dmg;
     pending_val = dmg > 0 ? dmg : -1;
@@ -369,6 +371,7 @@ static void hit_party(int i, int dmg, const wchar_t *se)
     if (m->hp <= 0) return;
 #ifdef RPGDBG
     { extern char *getenv(const char *); if (getenv("NVGOD")) dmg = 0; fprintf(stderr, "  P%d <- %d\n", i, dmg); }
+    b_hits++;
 #endif
     if (bp[i].defend) dmg /= 2;
     if (dmg < 0) dmg = 0;

@@ -1,4 +1,5 @@
 /* 화면들: 타이틀, 메뉴, 저장/불러오기, 설정, 상태, 도구, 상점, 여관, 지도, 던전, 게임 오버, 엔딩 */
+#include <stdio.h>
 #include "nv.h"
 #include <stdlib.h>
 
@@ -229,7 +230,11 @@ static void title_do(int i)
     case TA_LOAD: ui_open_saveload(0, M_TITLE); break;
     case TA_CFG: ret_mode = M_TITLE; sub = 0; set_mode(M_CONFIG); break;
     case TA_GAMES: nv_select_game(); break;
-    case TA_QUIT: nv_quit(); break;
+    case TA_QUIT:
+#ifdef RPGDBG
+        fprintf(stderr, "TITLE-QUIT\n");
+#endif
+        nv_quit(); break;
     }
 }
 static int tmenu_x(void) { return GW / 2 - 60; }
@@ -728,7 +733,11 @@ void dungeon_return(int won) { dungeon_battle_done(won); }
 
 /* ---------- 게임 오버 / 엔딩 ---------- */
 static int end_type, end_t;
-void ui_game_over(void) { end_type = 1; end_t = 0; sel = 0; dun_battle = 0; set_mode(M_END); }
+void ui_game_over(void) {
+#ifdef RPGDBG
+    fprintf(stderr, "GAMEOVER\n");
+#endif
+    end_type = 1; end_t = 0; sel = 0; dun_battle = 0; set_mode(M_END); }
 void ui_ending(void) { end_type = 2; end_t = 0; set_mode(M_END); }
 static const wchar_t *gomenu[] = { L"마지막 기록부터", L"타이틀로" };
 static void end_render(void)

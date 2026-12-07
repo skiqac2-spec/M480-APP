@@ -95,6 +95,15 @@ static int g_spd(int u) { return u < 10 ? p_spd(u) : ed(u - 10)->spd; }
 static void g_round(void)
 {
     int i, k, sp[4 + MAXE];
+    static int last_hits = -1, idle;
+    if (b_hits == last_hits) idle++; else idle = 0;
+    last_hits = b_hits;
+    if (idle >= 2) {                         /* 두 바퀴 동안 아무도 못 침: 막힌 칸 없애서 서로 닿게 */
+        int c2, r2, any = 0;
+        for (r2 = 0; r2 < GN; r2++) for (c2 = 0; c2 < GN; c2++) any |= gblock[r2][c2];
+        if (any) { memset(gblock, 0, sizeof gblock); g_hint(L"길이 열렸다!"); }
+        idle = 0;
+    }
     ngord = 0;
     for (i = 0; i < S.nparty && i < 4; i++) if (p_alive(i)) { gord[ngord] = i; sp[ngord++] = g_spd(i) * (90 + rnd(20)); }
     for (i = 0; i < nen; i++) if (en[i].alive) { gord[ngord] = 10 + i; sp[ngord++] = g_spd(10 + i) * (90 + rnd(20)); }
@@ -372,6 +381,23 @@ static void g_start(void)
     if (nb > GN * GN / 2) memset(gblock, 0, sizeof gblock);
     for (i = 0; i < 4; i++) { gpx[i] = PP[i][0]; gpy[i] = PP[i][1]; pa[i].flip = 1; }
     for (i = 0; i < nen; i++) { gex[i] = EP[i][0]; gey[i] = EP[i][1]; ea[i].flip = 1; }
+    {   /* 바닥이 끊겨서 서로 못 가면(끝나지 않는 전투) 막힌 칸을 없앰 */
+        u8 sn[GN][GN]; int qx[GN * GN], qy[GN * GN], qh = 0, qt = 0, ok = 1;
+        for (i = 0; i < 4; i++) gblock[gpy[i]][gpx[i]] = 0;
+        for (i = 0; i < nen; i++) gblock[gey[i]][gex[i]] = 0;
+        memset(sn, 0, sizeof sn); sn[gpy[0]][gpx[0]] = 1; qx[qt] = gpx[0]; qy[qt++] = gpy[0];
+        while (qh < qt) {
+            int cx = qx[qh], cy = qy[qh++], d;
+            for (d = 0; d < 4; d++) {
+                int nx = cx + (d == 0) - (d == 1), ny = cy + (d == 2) - (d == 3);
+                if (nx < 0 || ny < 0 || nx >= GN || ny >= GN || sn[ny][nx] || gblock[ny][nx]) continue;
+                sn[ny][nx] = 1; qx[qt] = nx; qy[qt++] = ny;
+            }
+        }
+        for (i = 0; i < 4 && i < S.nparty; i++) if (!sn[gpy[i]][gpx[i]]) ok = 0;
+        for (i = 0; i < nen; i++) if (!sn[gey[i]][gex[i]]) ok = 0;
+        if (!ok) memset(gblock, 0, sizeof gblock);
+    }
     if (nen == 1) { gex[0] = 4; gey[0] = 1; }
     /* 막힌 칸에 선 사람은 가까운 빈 칸으로 */
     for (i = 0; i < 4 + nen; i++) {
@@ -791,7 +817,12 @@ int battle_autokey(void)
             for (i = 0; i < nen; i++) if (en[i].alive) { int d = g_man(actor, 10 + i); if (d < bd) { bd = d; t = i; } }
             g_reach(actor, 3);
             for (r = 0; r < GN; r++) for (c = 0; c < GN; c++) if (greach[r][c] && t >= 0) { int d = iabs(c - gex[t]) + iabs(r - gey[t]); if (d < bb && d > 0) { bb = d; bc = c; br = r; } }
-            if (bc >= 0 && !(bc == gpx[actor] && br == gpy[actor])) { g_walk_to(actor, bc, br); return -1; }
+            if (bc >= 0 && !(bc == gpx[actor] && br == gpy[actor])) {
+                static int tries, lastu = -1, lastc;
+                if (lastu == actor && lastc == gcur) tries++; else { tries = 0; lastu = actor; lastc = gcur; }
+                if (tries < 3) { g_walk_to(actor, bc, br); if (phase == P_GWALK) return -1; }
+                gmoved = 1;                       /* 못 걸음: 이동은 건너뜀 */
+            }
         }
         g_menu_do(GI_WAIT); return -1;
     }
@@ -802,3 +833,13 @@ int battle_autokey(void)
 }
 
 int battle_list_open(void) { return phase == P_SKILL || phase == P_ITEM; }
+
+#ifdef RPGDBG
+void battle_dbg(void)
+{
+    int i;
+    fprintf(stderr, "BDBG phase %d ret %d actor %d gcur %d ngord %d moved %d acted %d nmq %d grid %d\n", phase, ret_phase, actor, gcur, ngord, gmoved, gacted, nmq, grid);
+    for (i = 0; i < nen; i++) fprintf(stderr, "  en%d alive %d hp %d at %d,%d\n", i, en[i].alive, en[i].hp, gex[i], gey[i]);
+    for (i = 0; i < S.nparty && i < 4; i++) fprintf(stderr, "  p%d alive %d at %d,%d\n", i, p_alive(i), gpx[i], gpy[i]);
+}
+#endif

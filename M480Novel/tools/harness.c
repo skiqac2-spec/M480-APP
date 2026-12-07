@@ -141,6 +141,7 @@ int main(int argc, char **argv)
                 if (k > 0) nv_key(k);
                 ticks(mode == M_FIELD ? 1 : 3);
                 if (y && i % y == 0) { char nm[32]; snprintf(nm, 32, "auto%05d", i / y); snap(nm); }
+                { static int bn; if (mode == M_BATTLE) { if (++bn == 20000) { extern void battle_dbg(void); battle_dbg(); snap("bstuck"); break; } } else bn = 0; }
                 if (nv_wants_quit()) break;
             }
         }

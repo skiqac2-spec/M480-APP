@@ -891,11 +891,18 @@ static void sym_frame(void)
 }
 static void field_enter(int d)
 {
+#ifdef RPGDBG
+    static int warped; int wx = -1, wy = -1;
+    if (!warped && getenv("NVFIELD")) { int wd = 0; if (sscanf(getenv("NVFIELD"), "%d,%d,%d", &wd, &wx, &wy) >= 1 && wd == d) warped = 1; else wx = -1; }
+#endif
     if (d <= 0 || d >= MAXDUN) return;
     cur_dun = d; cur_node_id = 0;
     load_field(d);
     if (nfnode) { px_ = fnode[0].x; py_ = fnode[0].y; cur_node_id = fnode[0].id; }
     else { px_ = fw / 2; py_ = fh / 2; }
+#ifdef RPGDBG
+    if (wx >= 0) { px_ = wx; py_ = wy; }
+#endif
     air = 0; ajv = 0; az = 0; kdir = kstep = kmask = 0; nwpath = iwpath = wsub = 0;
     if (fhg) { int g = hat(px_, py_); az = (g == -999 ? 0 : g) * 16; }
     camz = az;
@@ -1345,6 +1352,9 @@ static void path_tick(void)
 {
     int d;
     if (iwpath >= nwpath) return;
+#ifdef RPGDBG
+    { static int c; if (getenv("NVPDBG") && cur_dun == 8 && c++ < 400) fprintf(stderr, "PT %d/%d d%d j%d sub%d pos %d,%d az %d air %d menu %d fmsg %d g %d\n", iwpath, nwpath, wpath[iwpath], wjump[iwpath], wsub, px_, py_, az, air, field_menu, fmsg_t, hat(px_ + PX6[wpath[iwpath]], py_ + PY6[wpath[iwpath]])); }
+#endif
     if (field_menu || fmsg_t > 20) return;
     d = wpath[iwpath];
     if (wjump[iwpath] && fhg && !wsub) {        /* 턱: 점프해서 충분히 오른 뒤 한 걸음 */
