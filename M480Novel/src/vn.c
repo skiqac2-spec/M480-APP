@@ -675,6 +675,7 @@ static int exec_line(void)
                 w_cpy(lose_lbl, lose ? lose : L"", NAMEMAX * 2);
                 vn_lose_label = lose_lbl;
             }
+            if (rpg_story()) return 1;          /* 스토리 모드: 전투는 건너뛰고 이긴 것으로 */
             vn_skip = 0;
             battle_start(t[1], has(t, n, L"보스"), kv(t, n, L"배경"), has(t, n, L"도망불가") || has(t, n, L"보스"), kv(t, n, L"음악"));
             wstate = W_OUT;

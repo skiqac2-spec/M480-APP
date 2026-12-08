@@ -187,16 +187,17 @@ static int any_save(void)
 
 /* ---------- 타이틀 ---------- */
 static const wchar_t *tmenu[6];
-static int tact[6], ntm;
-enum { TA_NEW, TA_LOAD, TA_CFG, TA_GAMES, TA_QUIT };
+static int tact[8], ntm;
+enum { TA_NEW, TA_LOAD, TA_CFG, TA_GAMES, TA_QUIT, TA_STORY };
 static int tphase;            /* 원작식 타이틀: 0 PRESS START, 1 메뉴 */
 static int tlogo(void) { return G.title_text; }      /* 새 타이틀 화면 (밝은 배경 + 제목 글자 + PRESS START) */
 void ui_title_enter(void)
 {
     ntm = 0;
-    tphase = tlogo() ? 0 : 1;
+    tphase = 1;                   /* 원작처럼 바로 메뉴 */
     tmenu[ntm] = L"처음부터"; tact[ntm++] = TA_NEW;
     if (any_save()) { tmenu[ntm] = L"이어하기"; tact[ntm++] = TA_LOAD; }
+    if (rpg_story_count() > 0) { tmenu[ntm] = L"스토리 모드"; tact[ntm++] = TA_STORY; }
     tmenu[ntm] = L"설정"; tact[ntm++] = TA_CFG;
     if (nv_ngames() > 1) { tmenu[ntm] = L"다른 게임"; tact[ntm++] = TA_GAMES; }
     tmenu[ntm] = L"끝내기"; tact[ntm++] = TA_QUIT;
@@ -225,6 +226,58 @@ static void new_game(void)
     if (G.rpg && rpg_available()) { rpg_new_game(); return; }
     vn_start(G.start, NULL);
 }
+/* ---------- 스토리 모드: 전투 없이 이야기만 ---------- */
+static int sst, stop;
+#define ST_ROWS 11
+#define ST_Y 38
+#define ST_H 22
+static void story_open(void) { sst = 0; stop = 0; se_ok(); set_mode(M_STORY); }
+static void story_render(void)
+{
+    int i, n = rpg_story_count();
+    gradient();
+    blend(0, 0, GW, 32, RGB565(60, 25, 110), 220);
+    text(GW / 2, 7, L"스토리 모드 — 전투 없이 이야기만", C_WHITE, T_CENTER | T_SHADOW);
+    for (i = 0; i < ST_ROWS && stop + i < n; i++) {
+        int k = stop + i, y = ST_Y + i * ST_H;
+        wchar_t t[80];
+        if (k == sst) { blend(6, y - 1, GW - 12, ST_H - 2, RGB565(150, 70, 220), 200); box(6, y - 1, GW - 12, ST_H - 2, RGB565(240, 200, 255)); }
+        else blend(6, y - 1, GW - 12, ST_H - 2, C_BLACK, 90);
+        w_fmt(t, 80, L"%d. %s", k + 1, rpg_story_title(k));
+        text(14, y + 2, t, k == sst ? C_WHITE : RGB565(220, 210, 235), T_SHADOW);
+    }
+    if (stop > 0) text(GW - 14, ST_Y - 4, L"\x25B2", C_YEL, T_RIGHT);
+    if (stop + ST_ROWS < n) text(GW - 14, ST_Y + ST_ROWS * ST_H - 6, L"\x25BC", C_YEL, T_RIGHT);
+    text(GW / 2, GH - 20, L"○ 여기부터 보기   × 돌아가기", RGB565(220, 210, 235), T_CENTER | T_SHADOW);
+}
+static void story_fix(void)
+{
+    int n = rpg_story_count();
+    if (sst < 0) sst = 0;
+    if (sst >= n) sst = n - 1;
+    if (sst < stop) stop = sst;
+    if (sst >= stop + ST_ROWS) stop = sst - ST_ROWS + 1;
+}
+static void story_key(int k)
+{
+    if (k == K_UP) { sst--; se_cur(); }
+    else if (k == K_DOWN) { sst++; se_cur(); }
+    else if (k == K_LEFT) { sst -= ST_ROWS; se_cur(); }
+    else if (k == K_RIGHT) { sst += ST_ROWS; se_cur(); }
+    else if (k == K_OK) { se_ok(); rpg_story_start(sst); return; }
+    else if (k == K_BACK) { se_cancel(); ui_title_enter(); set_mode(M_TITLE); return; }
+    story_fix();
+}
+static void story_tap(int x, int y)
+{
+    int r;
+    (void)x;
+    if (y < ST_Y - 4) { if (stop > 0) { sst = stop - 1; story_fix(); se_cur(); } return; }
+    if (y >= GH - 26) { story_key(K_BACK); return; }
+    r = (y - ST_Y) / ST_H;
+    if (r >= ST_ROWS) { sst = stop + ST_ROWS; story_fix(); se_cur(); return; }
+    if (stop + r == sst) story_key(K_OK); else { sst = stop + r; story_fix(); se_cur(); }
+}
 static void title_do(int i)
 {
     se_ok();
@@ -233,6 +286,7 @@ static void title_do(int i)
     case TA_LOAD: ui_open_saveload(0, M_TITLE); break;
     case TA_CFG: ret_mode = M_TITLE; sub = 0; set_mode(M_CONFIG); break;
     case TA_GAMES: nv_select_game(); break;
+    case TA_STORY: story_open(); break;
     case TA_QUIT:
 #ifdef RPGDBG
         fprintf(stderr, "TITLE-QUIT\n");
@@ -245,46 +299,51 @@ static int tmenu_y(void) { return GH - 26 - ntm * 20 - 20; }
 /* 원작 타이틀처럼: 밝은 하늘 배경 + 가운데 로고 + 아래 메뉴 막대 */
 #define TM_W 150
 #define TM_H 21
-static int tm_y0(void) { return 168 + (5 - ntm) * TM_H / 2; }
+/* 원작 타이틀 배치: 도시 배경, 가운데 위 제목, 왼쪽 아래 메뉴 (제목은 엔진 글꼴로 직접 — 원작 로고 그림은 쓰지 않음) */
+#define TM_X 22
+#define TM_H2 20
+static int tm_y0b(void) { return GH - 26 - ntm * TM_H2; }
+static void glow_text(int x, int y, const wchar_t *t, u16 glow, u16 fg, int fl)
+{
+    int dx, dy;
+    for (dy = -1; dy <= 1; dy++) for (dx = -1; dx <= 1; dx++) if (dx || dy) text(x + dx, y + dy, t, glow, fl);
+    text(x, y, t, fg, fl);
+}
 static void title_render(void)
 {
     Img *b = G.title_bg[0] ? img_get(L"bg", G.title_bg, FIT_COVER, GW, GH) : NULL;
+    int i;
     if (b) img_draw(b, 0, 0, 0, 256); else gradient();
-    if (tlogo()) {
-        int i, y0 = tm_y0();
-        blend(0, 0, GW, GH, C_WHITE, 40);                         /* 밝고 부드럽게 */
-        {   /* 제목: 엔진 글꼴로 직접 (보랏빛 띠 + 흰 글자) */
-            int st[3], ln[3], n = wrap_text(G.title, GW - 40, T_BIG, st, ln, 3), k, bob = (tickn >> 2) % 16, ty;
-            bob = (bob < 8 ? bob : 15 - bob) / 3;
-            ty = 52 - n * 14 + bob;
-            blend(0, ty - 10, GW, n * 30 + 20, RGB565(70, 30, 120), 150);
-            fill(0, ty - 10, GW, 1, RGB565(230, 200, 255)); fill(0, ty + n * 30 + 9, GW, 1, RGB565(230, 200, 255));
-            for (k = 0; k < n; k++) textn(GW / 2 - plat_text_w(G.title + st[k], ln[k], T_BIG) / 2, ty + k * 30, G.title + st[k], ln[k], C_WHITE, T_BIG | T_SHADOW);
+    if (!tlogo()) {
+        if (G.title_text) {
+            int st[3], ln[3], n = wrap_text(G.title, GW - 20, T_BIG, st, ln, 3);
+            for (i = 0; i < n; i++) textn(GW / 2 - plat_text_w(G.title + st[i], ln[i], T_BIG) / 2, GH / 5 + i * 28, G.title + st[i], ln[i], C_WHITE, T_BIG | T_SHADOW);
         }
-        if (tphase == 0) {
-            if ((tickn >> 3) & 1) {
-                blend(GW / 2 - 90, 200, 180, 22, RGB565(40, 10, 70), 120);
-                text(GW / 2, 203, L"PRESS START BUTTON", C_WHITE, T_CENTER | T_SHADOW);
-            }
-            text(GW / 2, 232, L"화면을 누르거나 아무 버튼이나 누르세요", RGB565(60, 30, 90), T_CENTER);
-            return;
-        }
-        for (i = 0; i < ntm; i++) {
-            int y = y0 + i * TM_H, on = i == sel;
-            blend(GW / 2 - TM_W / 2, y, TM_W, TM_H - 3, on ? RGB565(150, 70, 220) : RGB565(40, 20, 70), on ? 210 : 140);
-            if (on) {
-                box(GW / 2 - TM_W / 2, y, TM_W, TM_H - 3, RGB565(240, 200, 255));
-                text(GW / 2 - TM_W / 2 + 8, y + 2, L"\x25B6", C_WHITE, 0);
-            }
-            text(GW / 2, y + 2, tmenu[i], on ? C_WHITE : RGB565(220, 210, 235), T_CENTER | T_SHADOW);
-        }
+        menu_box(tmenu_x(), tmenu_y(), 120, tmenu, ntm, sel, NULL);
         return;
     }
-    if (G.title_text) {
-        int st[3], ln[3], n = wrap_text(G.title, GW - 20, T_BIG, st, ln, 3), i;
-        for (i = 0; i < n; i++) textn(GW / 2 - plat_text_w(G.title + st[i], ln[i], T_BIG) / 2, GH / 5 + i * 28, G.title + st[i], ln[i], C_WHITE, T_BIG | T_SHADOW);
+    blend(0, 0, GW, GH, RGB565(200, 215, 240), 70);               /* 원작처럼 흐린 하늘빛 */
+    {   /* 제목 */
+        int st[3], ln[3], n = wrap_text(G.title, GW - 40, T_BIG, st, ln, 3), k, ty = 62 - n * 15;
+        for (k = 0; k < n; k++) {
+            wchar_t t[64]; int m = ln[k] < 63 ? ln[k] : 63;
+            wmemcpy(t, G.title + st[k], m); t[m] = 0;
+            glow_text(GW / 2, ty + k * 32, t, RGB565(110, 40, 150), C_WHITE, T_CENTER | T_BIG);
+        }
     }
-    menu_box(tmenu_x(), tmenu_y(), 120, tmenu, ntm, sel, NULL);
+    {   /* 메뉴 뒤 은은한 그림자 (오른쪽으로 갈수록 옅게) */
+        int x2, y0 = tm_y0b() - 6, h = ntm * TM_H2 + 10;
+        for (x2 = 0; x2 < 170; x2 += 10) blend(x2, y0, 10, h, RGB565(20, 10, 30), 150 - x2 * 150 / 170);
+    }
+    for (i = 0; i < ntm; i++) {                                    /* 왼쪽 아래 메뉴 */
+        int y = tm_y0b() + i * TM_H2, on = i == sel, w;
+        if (on) {
+            w = plat_text_w(tmenu[i], -1, 0);
+            fill(TM_X + w + 8, y + 8, GW - TM_X - w - 8, 1, RGB565(255, 230, 120));       /* 오른쪽으로 뻗는 빛줄기 */
+            glow_text(TM_X, y, tmenu[i], RGB565(255, 60, 110), C_WHITE, 0);
+        } else glow_text(TM_X, y, tmenu[i], RGB565(90, 20, 50), RGB565(235, 170, 185), 0);
+    }
+    text(GW - 6, GH - 16, L"SCH-M480 이식판", RGB565(70, 70, 90), T_RIGHT);
 }
 
 /* ---------- 메뉴 ---------- */
@@ -872,6 +931,7 @@ void ui_render(void)
     case M_MAP: map_render(); break;
     case M_DUNGEON: dun_render(); break;
     case M_END: end_render(); break;
+    case M_STORY: story_render(); break;
     }
     if (msgt > 0 && msg[0]) {
         int w = textw(msg, T_MID) + 24;
@@ -983,6 +1043,7 @@ void ui_key(int k)
         else if (k == K_RIGHT) dun_forward();
         else if (k == K_MENU || k == K_SOFTR || k == K_SOFTL) ui_open_menu(M_DUNGEON);
         break;
+    case M_STORY: story_key(k); break;
     case M_END:
         if (end_type == 1 && (k == K_UP || k == K_DOWN)) { sel = !sel; se_cur(); }
         else if (k == K_OK || k == K_SOFTR) end_ok();
@@ -998,9 +1059,9 @@ void ui_tap(int x, int y)
     case M_TITLE:
         if (tphase == 0) { tphase = 1; se_ok(); break; }
         if (tlogo()) {
-            int y0 = tm_y0();
-            if (x >= GW / 2 - TM_W / 2 - 8 && x < GW / 2 + TM_W / 2 + 8 && y >= y0 - 3 && y < y0 + ntm * TM_H + 3) {
-                i = (y - y0) / TM_H; if (i < 0) i = 0; if (i >= ntm) i = ntm - 1;
+            int y0 = tm_y0b();
+            if (x < GW * 2 / 3 && y >= y0 - 4 && y < y0 + ntm * TM_H2 + 4) {
+                i = (y - y0) / TM_H2; if (i < 0) i = 0; if (i >= ntm) i = ntm - 1;
                 if (i == sel) title_do(i); else { sel = i; se_cur(); }
             }
             break;
@@ -1082,6 +1143,7 @@ void ui_tap(int x, int y)
         if (i >= 0) { sel = i; ui_key(K_OK); }
         else if (y > 50 && y < GH - 80) { sel = 0; dun_forward(); }
         break;
+    case M_STORY: story_tap(x, y); break;
     case M_END:
         if (end_type == 1 && end_t > 20) {
             i = menu_hit(GW / 2 - 80, GH / 2, 160, 2, 0, x, y);

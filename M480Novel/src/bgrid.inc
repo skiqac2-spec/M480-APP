@@ -530,6 +530,13 @@ static void g_outline(int cx, int cy, u16 c)
         fill(cx - w, cy + TH / 2 - 1 - k, 2, 1, c); fill(cx + w - 2, cy + TH / 2 - 1 - k, 2, 1, c);
     }
 }
+static int g_unit_pct(void)                     /* 전투 캐릭터 크기 % (시험용: NVSC) */
+{
+#ifdef RPGDBG
+    { extern char *getenv(const char *); const char *e = getenv("NVSC"); if (e) return atoi(e); }
+#endif
+    return 100;
+}
 static void g_render(void)
 {
     int i, k, c, r, sx = shake ? ((shake & 1) ? 3 : -3) : 0;
@@ -582,6 +589,7 @@ static void g_render(void)
             if (a->has) {
                 int h = a->ss.height ? a->ss.height : 80;
                 sc = h > hh ? hh * 256 / h : 256;
+                sc = sc * g_unit_pct() / 100;
                 spr_draw_s(&a->ss, a->ai, spr_frame_at(&a->ss, a->ai, a->t, NULL), x, y + 4, sc, al, a->flip, fl, 0);
                 e->h = h * sc / 256;
             } else if (a->im) {
@@ -601,7 +609,7 @@ static void g_render(void)
             Actor *a = &pa[u];
             u16 fl = (bp[u].flash & 1) ? C_WHITE : 0;
             for (i = -5; i <= 5; i++) blend(x - (30 - i * i) / 2, y + 2 + i / 3, 30 - i * i, 1, C_BLACK, 70);
-            if (a->has) spr_draw_s(&a->ss, a->ai, spr_frame_at(&a->ss, a->ai, a->t, NULL), x, y + 4, 150, 256, a->flip, fl, 0);
+            if (a->has) spr_draw_s(&a->ss, a->ai, spr_frame_at(&a->ss, a->ai, a->t, NULL), x, y + 4, 150 * g_unit_pct() / 100, 256, a->flip, fl, 0);
             else if (a->im) img_draw_sub(a->im, 0, 0, a->im->w, a->im->h, x - 20, y - 40, 256, 0, fl, pm(u)->hp <= 0 ? 2 : 0);
             if ((phase == P_GTGT && gt_side && gaoe[gpy[u]][gpx[u]]) || ((phase == P_GCMD || phase == P_GMOVE) && actor == u)) {
                 int q, ty = y - 76 - ((tickn >> 1) & 3);

@@ -253,7 +253,7 @@ const wchar_t *member_name(Member *m, int tf);
 const wchar_t *member_img(Member *m, int tf);
 
 /* ---------- 모드 ---------- */
-enum { M_SELECT = 1, M_TITLE, M_VN, M_MENU, M_BATTLE, M_MAP, M_DUNGEON, M_SHOP, M_INN, M_SAVELOAD, M_CONFIG, M_LOG, M_STATUS, M_ITEMS, M_END, M_WORLD, M_FIELD };
+enum { M_SELECT = 1, M_TITLE, M_VN, M_MENU, M_BATTLE, M_MAP, M_DUNGEON, M_SHOP, M_INN, M_SAVELOAD, M_CONFIG, M_LOG, M_STATUS, M_ITEMS, M_END, M_WORLD, M_FIELD, M_STORY };
 extern int mode, tickn;
 void set_mode(int m);
 extern int cfg_speed, cfg_auto, cfg_bgm, cfg_se, cfg_voice;
@@ -342,6 +342,12 @@ void ui_open_map(void);
 void ui_open_saveload(int save, int ret);
 void ui_game_over(void);
 void ui_ending(void);
+int rpg_story(void);
+int rpg_story_count(void);
+const wchar_t *rpg_story_title(int i);
+int rpg_story_event(int i);
+void rpg_story_start(int i);
+void rpg_story_stop(void);
 void dungeon_enter(int node);
 void dungeon_return(int won);
 int  in_dungeon(void);

@@ -22,6 +22,8 @@ static Bat *bat;
 typedef struct { short dun, kind; wchar_t items[48]; } Put;
 static Put *put;
 static int rpg_loaded;
+#define MAXSTORY 400
+static short story_ev[MAXSTORY]; static wchar_t *story_tt[MAXSTORY]; static int nstory, story_on, story_i;   /* 스토리 모드 */
 static u8 put_gated[MAXPUT];
 
 /* ---------- 진행 상태 (저장됨) ---------- */
@@ -116,6 +118,11 @@ static int rpg_load(void)
     if ((txt = load_rpg(L"events.txt"))) {
         p = txt;
         while ((l = next_line(&p))) { n = w_split(l, '|', f, 2); if (n == 2) { int e = w_atoi(f[0]); if (e > 0 && e < MAXEV) evtitle[e] = wdup(f[1]); } }
+        free(txt);
+    }
+    if ((txt = load_rpg(L"story.txt"))) {           /* 스토리 모드: 이야기 순서 */
+        p = txt; nstory = 0;
+        while ((l = next_line(&p))) { n = w_split(l, '|', f, 2); if (n == 2 && nstory < MAXSTORY) { int e = w_atoi(f[0]); if (e > 0 && e < MAXEV) { story_ev[nstory] = (short)e; story_tt[nstory++] = wdup(f[1]); } } }
         free(txt);
     }
     if ((txt = load_rpg(L"info.txt"))) {
@@ -394,6 +401,13 @@ void rpg_event_done(void)
     int i, j;
     if (!rpg_on) return;
     waiting = 0;
+    if (story_on) {                                   /* 스토리 모드: 다음 이야기로 (전투·필드 없이) */
+        vn_reset();
+        if (++story_i < nstory) { play_event(story_ev[story_i]); return; }
+        story_on = 0; rpg_on = 0;
+        ui_ending();
+        return;
+    }
     for (i = 0; i < nmdefs; i++) if (mdefs[i].join_ev && mdefs[i].join_ev == last_event) {
         int have = 0;
         for (j = 0; j < S.nparty; j++) if (S.mem[S.party[j]].def == i) have = 1;
@@ -1530,6 +1544,20 @@ int rpg_tick(void)
 }
 void rpg_render(void) { if (mode == M_WORLD) wrender(); else frender(); }
 int rpg_active(void) { return rpg_on; }
+int rpg_story(void) { return story_on; }
+int rpg_story_count(void) { if (!rpg_load()) return 0; return nstory; }
+const wchar_t *rpg_story_title(int i) { return i >= 0 && i < nstory ? story_tt[i] : L""; }
+int rpg_story_event(int i) { return i >= 0 && i < nstory ? story_ev[i] : 0; }
+void rpg_story_start(int i)
+{
+    if (!rpg_load() || i < 0 || i >= nstory) return;
+    memset(&R, 0, sizeof(R));
+    R.magic = RMAGIC; R.cont = 1;
+    rpg_on = 1; cur_dun = 0; nstk = 0; waiting = 0; pend_move = -1;
+    story_on = 1; story_i = i;
+    play_event(story_ev[i]);
+}
+void rpg_story_stop(void) { story_on = 0; rpg_on = 0; }
 /* 저장: 기존 저장 파일 뒤에 붙임 */
 int rpg_save_size(void) { return sizeof(R); }
 void *rpg_state(void) { return &R; }
