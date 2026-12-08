@@ -23,7 +23,7 @@ typedef struct { short dun, kind; wchar_t items[48]; } Put;
 static Put *put;
 static int rpg_loaded;
 #define MAXSTORY 400
-static short story_ev[MAXSTORY]; static wchar_t *story_tt[MAXSTORY]; static int nstory, story_on, story_i;   /* 스토리 모드 */
+static short story_ev[MAXSTORY], story_nx[MAXSTORY]; static wchar_t *story_tt[MAXSTORY]; static int nstory, story_on, story_i;   /* 스토리 모드 */
 static u8 put_gated[MAXPUT];
 
 /* ---------- 진행 상태 (저장됨) ---------- */
@@ -122,7 +122,7 @@ static int rpg_load(void)
     }
     if ((txt = load_rpg(L"story.txt"))) {           /* 스토리 모드: 이야기 순서 */
         p = txt; nstory = 0;
-        while ((l = next_line(&p))) { n = w_split(l, '|', f, 2); if (n == 2 && nstory < MAXSTORY) { int e = w_atoi(f[0]); if (e > 0 && e < MAXEV) { story_ev[nstory] = (short)e; story_tt[nstory++] = wdup(f[1]); } } }
+        while ((l = next_line(&p))) { n = w_split(l, '|', f, 3); if (n >= 2 && nstory < MAXSTORY) { int e = w_atoi(f[0]); if (e > 0 && e < MAXEV) { story_ev[nstory] = (short)e; story_nx[nstory] = (short)(n >= 3 ? w_atoi(f[2]) : 0); story_tt[nstory++] = wdup(f[1]); } } }
         free(txt);
     }
     if ((txt = load_rpg(L"info.txt"))) {
@@ -403,7 +403,12 @@ void rpg_event_done(void)
     waiting = 0;
     if (story_on) {                                   /* 스토리 모드: 다음 이야기로 (전투·필드 없이) */
         vn_reset();
-        if (++story_i < nstory) { play_event(story_ev[story_i]); return; }
+        if (story_nx[story_i]) {                      /* 갈래 엔딩: 정해진 다음 이야기로 건너뜀 */
+            int k, to = -1;
+            for (k = 0; k < nstory; k++) if (story_ev[k] == story_nx[story_i]) { to = k; break; }
+            story_i = to >= 0 ? to : nstory;
+        } else story_i++;
+        if (story_i < nstory) { play_event(story_ev[story_i]); return; }
         story_on = 0; rpg_on = 0;
         ui_ending();
         return;

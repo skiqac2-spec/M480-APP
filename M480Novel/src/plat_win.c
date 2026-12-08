@@ -394,6 +394,9 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_LBUTTONDOWN: case WM_MOUSEMOVE: case WM_LBUTTONUP: {
         static int down;
         int x = (short)LOWORD(lp), y = (short)HIWORD(lp), gx, gy;
+#ifdef _WIN32_WCE
+        SetCursor(NULL);                 /* 광학 마우스로 움직여도 화살표가 다시 뜨지 않게 */
+#endif
         if (dstW <= 0 || dstH <= 0) return 0;
         if (msg == WM_MOUSEMOVE && (!down || !(wp & MK_LBUTTON))) return 0;
         gx = (x - dstX) * GW / dstW; gy = (y - dstY) * GH / dstH;
@@ -464,7 +467,11 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmd, int show)
     wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
     wc.lpszClassName = CLS;
 #ifndef _WIN32_WCE
+#ifdef _WIN32_WCE
+    wc.hCursor = NULL;                   /* 화살표 없음 */
+#else
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+#endif
 #endif
     RegisterClassW(&wc);
 
@@ -506,7 +513,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmd, int show)
     ShowWindow(hwnd, show);
 #ifdef _WIN32_WCE
     SetCursor(NULL);                     /* 휴대폰 화면에 화살표가 남지 않게 */
-    ShowCursor(FALSE);
+    { int k; for (k = 0; k < 16 && ShowCursor(FALSE) >= 0; k++) ; }   /* 표시 횟수가 0 밑으로 내려갈 때까지 */
 #endif
     UpdateWindow(hwnd);
     /* 게임 반복: 메시지를 다 처리하고, 25ms 마다 진행. 그리기가 늦어도 진행 속도는 시계에 맞춤 */

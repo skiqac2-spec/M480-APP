@@ -193,6 +193,12 @@ static int tphase;            /* 원작식 타이틀: 0 PRESS START, 1 메뉴 */
 static int tlogo(void) { return G.title_text; }      /* 새 타이틀 화면 (밝은 배경 + 제목 글자 + PRESS START) */
 void ui_title_enter(void)
 {
+#ifdef RPGDBG
+    { static int once; extern char *getenv(const char *); const char *e = getenv("NVSCRIPT");
+      const char *st = getenv("NVSTORY");
+      if (st && !once) { once = 1; rpg_story_start(atoi(st)); return; }
+      if (e && !once) { wchar_t w[64]; int i; once = 1; for (i = 0; e[i] && i < 63; i++) w[i] = (wchar_t)(unsigned char)e[i]; w[i] = 0; vn_reset(); vn_start(w, NULL); set_mode(M_VN); return; } }
+#endif
     ntm = 0;
     tphase = 1;                   /* 원작처럼 바로 메뉴 */
     tmenu[ntm] = L"처음부터"; tact[ntm++] = TA_NEW;
