@@ -62,3 +62,7 @@ M480Player/ffmpeg-win/
 M480Player/ffmpeg-host/
 M480Player/out/
 M480Player/test/media/
+M480Slim/M480Slim.exe
+M480Slim/M480Slim-preview.exe
+M480Slim/res.o
+M480Slim/out/
