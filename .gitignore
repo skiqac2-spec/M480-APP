@@ -66,3 +66,9 @@ M480Slim/M480Slim.exe
 M480Slim/M480Slim-preview.exe
 M480Slim/res.o
 M480Slim/out/
+M480Rom/M480Rom.exe
+M480Rom/M480RomTool_PC.exe
+M480Rom/M480Rom-preview.exe
+M480Rom/res.o
+M480Rom/pcres.o
+M480Rom/out/
