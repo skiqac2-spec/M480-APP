@@ -344,9 +344,14 @@ static uint32_t g_rgb_lut[65536];
             }
         };
     }
-    // 게임패드가 연결되면 터치 버튼을 숨긴다 (메뉴에서 다시 켤 수 있음)
-    _touchHidden = any;
-    _controls.alpha = any ? 0.02 : 1.0;
+#if TARGET_OS_SIMULATOR
+    BOOL dim = NO;      // 시뮬레이터는 가상 패드를 늘 연결된 것으로 알려 준다
+#else
+    BOOL dim = any;
+#endif
+    // 게임패드가 연결되면 터치 버튼을 흐리게 한다 (메뉴에서 숨기기/보이기 가능)
+    _touchHidden = dim;
+    _controls.alpha = dim ? 0.25 : 1.0;
     if (!any) atomic_store(&g_pad_mask, 0);
 }
 
@@ -405,10 +410,10 @@ static uint32_t g_rgb_lut[65536];
         pthread_mutex_unlock(&g_emu_lock);
         [ws resume];
     }]];
-    [m addAction:[UIAlertAction actionWithTitle:(_controls.alpha < 0.5 ? @"터치 버튼 보이기" : @"터치 버튼 숨기기")
+    [m addAction:[UIAlertAction actionWithTitle:(_controls.alpha < 0.9 ? @"터치 버튼 보이기" : @"터치 버튼 숨기기")
                                           style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         GameViewController *me = ws;
-        me->_controls.alpha = me->_controls.alpha < 0.5 ? 1.0 : 0.02;
+        me->_controls.alpha = me->_controls.alpha < 0.9 ? 1.0 : 0.02;
         [me resume];
     }]];
     [m addAction:[UIAlertAction actionWithTitle:(_showFps ? @"속도 표시 끄기" : @"속도 표시 켜기")
