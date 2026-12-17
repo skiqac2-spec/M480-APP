@@ -1,0 +1,26 @@
+name: M480 GBA (iOS IPA)
+
+on:
+  push:
+    branches: [emu-ios]
+    paths:
+      - 'M480iOS/**'
+      - '.github/workflows/m480ios.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build core test, unsigned IPA, simulator screenshots
+        run: M480iOS/ci/build_ipa.sh
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: M480GBA-ios
+          path: M480iOS/build/out/*

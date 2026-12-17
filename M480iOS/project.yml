@@ -1,0 +1,102 @@
+# XcodeGen spec (the macOS runner runs `xcodegen generate` after core/fetch_core.sh)
+name: M480GBA
+options:
+  bundleIdPrefix: io.github.skiqac2spec
+  deploymentTarget:
+    iOS: "14.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  M480GBA:
+    type: application
+    platform: iOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: app
+        excludes: ["Info.plist"]
+      - path: core/gpsp/main.c
+        compilerFlags: "-w"
+      - path: core/gpsp/gba_memory.c
+        compilerFlags: "-w"
+      - path: core/gpsp/savestate.c
+        compilerFlags: "-w"
+      - path: core/gpsp/input.c
+        compilerFlags: "-w"
+      - path: core/gpsp/sound.c
+        compilerFlags: "-w"
+      - path: core/gpsp/cheats.c
+        compilerFlags: "-w"
+      - path: core/gpsp/memmap.c
+        compilerFlags: "-w"
+      - path: core/gpsp/serial.c
+        compilerFlags: "-w"
+      - path: core/gpsp/gbp.c
+        compilerFlags: "-w"
+      - path: core/gpsp/rfu.c
+        compilerFlags: "-w"
+      - path: core/gpsp/serial_proto.c
+        compilerFlags: "-w"
+      - path: core/gpsp/gba_cc_lut.c
+        compilerFlags: "-w"
+      - path: core/gpsp/bios_data_gen.c
+        compilerFlags: "-w"
+      - path: core/gpsp/libretro/libretro.c
+        compilerFlags: "-w"
+      - path: core/gpsp/video.cc
+        compilerFlags: "-w -fno-rtti -fno-exceptions"
+      - path: core/gpsp/cpu.cc
+        compilerFlags: "-w -fno-rtti -fno-exceptions"
+      - path: core/gpsp/libretro/libretro-common/compat/compat_posix_string.c
+        compilerFlags: "-w"
+      - path: core/gpsp/libretro/libretro-common/compat/compat_strl.c
+        compilerFlags: "-w"
+      - path: core/gpsp/libretro/libretro-common/compat/fopen_utf8.c
+        compilerFlags: "-w"
+      - path: core/gpsp/libretro/libretro-common/encodings/encoding_utf.c
+        compilerFlags: "-w"
+      - path: core/gpsp/libretro/libretro-common/file/file_path.c
+        compilerFlags: "-w"
+      - path: core/gpsp/libretro/libretro-common/file/file_path_io.c
+        compilerFlags: "-w"
+      - path: core/gpsp/libretro/libretro-common/streams/file_stream.c
+        compilerFlags: "-w"
+      - path: core/gpsp/libretro/libretro-common/string/stdstring.c
+        compilerFlags: "-w"
+      - path: core/gpsp/libretro/libretro-common/time/rtime.c
+        compilerFlags: "-w"
+      - path: core/gpsp/libretro/libretro-common/vfs/vfs_implementation.c
+        compilerFlags: "-w"
+    dependencies:
+      - sdk: AVFoundation.framework
+      - sdk: GameController.framework
+      - sdk: UniformTypeIdentifiers.framework
+      - sdk: CoreGraphics.framework
+      - sdk: QuartzCore.framework
+    settings:
+      base:
+        PRODUCT_NAME: M480GBA
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.skiqac2spec.m480gba
+        INFOPLIST_FILE: app/Info.plist
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CLANG_ENABLE_OBJC_ARC: YES
+        CLANG_ENABLE_MODULES: YES
+        ENABLE_BITCODE: NO
+        USE_HEADERMAP: NO
+        GCC_C_LANGUAGE_STANDARD: gnu11
+        CLANG_CXX_LANGUAGE_STANDARD: gnu++11
+        GCC_OPTIMIZATION_LEVEL: "2"
+        GCC_PREPROCESSOR_DEFINITIONS:
+          - "$(inherited)"
+          - __LIBRETRO__
+          - FRONTEND_SUPPORTS_RGB565
+          - INLINE=inline
+          - HAVE_POSIX_MEMALIGN
+          - ROM_BUFFER_SIZE=32
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/core/gpsp"
+          - "$(SRCROOT)/core/gpsp/libretro"
+          - "$(SRCROOT)/core/gpsp/libretro/libretro-common/include"
