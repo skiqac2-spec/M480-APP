@@ -43,7 +43,7 @@ function saveBytes() {
 function xromInfo() {
   const b = M._wm_xrom_banks() >>> 0;
   return { resident: !!M._wm_xrom_resident(), banks: [b & 255, (b >> 8) & 255, (b >> 16) & 255, b >>> 24],
-           loads: M._wm_xrom_loads(), slots: M._wm_xrom_slots() };
+           loads: M._wm_xrom_loads(), slots: M._wm_xrom_slots(), memMB: Math.round(M.HEAPU8.length / 1048576) };
 }
 
 function cstr(s) {
