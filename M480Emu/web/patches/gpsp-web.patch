@@ -1,0 +1,48 @@
+diff --git a/gba_memory.c b/gba_memory.c
+index 0244eb6..fb8a91b 100644
+--- a/gba_memory.c
++++ b/gba_memory.c
+@@ -2578,6 +2578,24 @@ void xrom_set_bank(u32 w, u32 bank)
+       gamepak_blk_queue[i].phy_rom = -1;
+     }
+   }
++#ifdef WEB_FRONTEND
++  /* Web build: put the slots just freed at the head of the LRU queue so the
++   * new window pages reuse them instead of evicting live pages (the first
++   * 16MB).  Only cache order changes; the emulated behaviour is the same. */
++  {
++    static u16 order[1024];
++    u32 n = 0, k = 0, total = 32 * gamepak_buffer_count, cur = gamepak_lru_head;
++    for (i = 0; i < total; i++) { order[n++] = (u16)cur; cur = gamepak_blk_queue[cur].next_lru; }
++    static u16 sorted[1024];
++    if (!n) return;
++    for (i = 0; i < n; i++) if (gamepak_blk_queue[order[i]].phy_rom < 0) sorted[k++] = order[i];
++    for (i = 0; i < n; i++) if (gamepak_blk_queue[order[i]].phy_rom >= 0) sorted[k++] = order[i];
++    for (i = 0; i + 1 < n; i++) gamepak_blk_queue[sorted[i]].next_lru = sorted[i + 1];
++    gamepak_blk_queue[sorted[n - 1]].next_lru = (u16)n;
++    gamepak_lru_head = sorted[0];
++    gamepak_lru_tail = sorted[n - 1];
++  }
++#endif
+ }
+ 
+ 
+diff --git a/libretro/libretro.c b/libretro/libretro.c
+index ed2a7d2..52c7138 100644
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -1435,6 +1435,14 @@ void retro_run(void)
+       }
+    }
+ 
++#ifdef WEB_FRONTEND
++   {
++      extern int web_skip_frame;
++      if (web_skip_frame)
++         skip_next_frame = 1;
++   }
++#endif
++
+    /* If frameskip settings have changed, update
+     * frontend audio latency */
+    if (update_audio_latency)

@@ -1,0 +1,541 @@
+<title>GBA 웹 에뮬레이터</title>
+<meta name="claude:search" content="휴대폰 브라우저에서 돌아가는 게임보이 어드밴스(GBA) 에뮬레이터. 기기 안의 .gba 롬 파일을 골라 화면 터치 버튼이나 블루투스 패드로 플레이한다. 어두운 게임기 모양 화면에 방향키, A, B, L, R, START, SELECT 버튼이 있다. 32MB를 넘는 M480 확장 롬과 일반 롬을 모두 지원하는 웹 게임기.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="GBA">
+<meta name="theme-color" content="#16181d">
+<style>
+:root{color-scheme:light dark;
+  --case:light-dark(#dedad2,#16181d);--case2:light-dark(#cfcac0,#0f1014);
+  --ink:light-dark(#1c1d22,#e9e7e2);--mute:light-dark(#5f5d58,#9a988f);
+  --bezel:#0b0c0f;--btn:light-dark(#2b2d34,#2b2d34);--btnInk:#f1efe9;
+  --acc:#ff5a4e;--acc2:#d9423a;--ok:#41c37a;
+  --side:clamp(118px,17vw,230px)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+[hidden]{display:none!important}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0;overflow:hidden;background:var(--case)}
+body{color:var(--ink);font:16px/1.45 "IBM Plex Sans KR",system-ui,-apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;
+  -webkit-user-select:none;user-select:none;-webkit-touch-callout:none;overscroll-behavior:none}
+button{font:inherit;color:inherit}
+#app{position:fixed;inset:0;display:flex;flex-direction:column;background:var(--case);
+  padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}
+#bar{height:46px;flex:none;display:flex;align-items:center;gap:8px;padding:0 max(12px,env(safe-area-inset-left,0px))}
+#bar b{font-weight:700;letter-spacing:.02em;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:15px}
+#bar b small{font-weight:400;color:var(--mute);margin-left:6px}
+.tb{height:36px;padding:0 14px;border-radius:18px;border:0;background:var(--case2);font-size:14px;cursor:pointer}
+.tb:focus-visible,.mb:focus-visible,#pick:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+#stage{position:relative;flex:none;width:100%;aspect-ratio:3/2;max-height:58vh;margin:0 auto;background:var(--bezel);
+  border-radius:0 0 10px 10px;overflow:hidden}
+#screen{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;image-rendering:pixelated;image-rendering:crisp-edges;background:#000}
+#info{position:absolute;left:6px;bottom:6px;font:12px/1.3 ui-monospace,Menlo,monospace;color:#fff;background:#0009;padding:3px 6px;border-radius:5px;pointer-events:none}
+#start{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:14px 18px;text-align:center;color:#eceae4;
+  background:radial-gradient(120% 90% at 50% 0%,#2a2f3b 0%,#0b0c0f 70%)}
+#start h1{margin:0;font-size:clamp(20px,5.4vw,30px);line-height:1.1;font-weight:800}
+#start p{margin:0;font-size:13px;color:#b8b6ad;max-width:34em}
+#pick{height:50px;padding:0 26px;border:0;border-radius:25px;background:var(--acc);color:#fff;font-size:17px;font-weight:700;cursor:pointer;box-shadow:0 3px 0 var(--acc2)}
+#last{color:#ffd28a!important}
+#pad{position:relative;flex:1;min-height:230px;touch-action:none}
+.k{position:absolute;display:flex;align-items:center;justify-content:center;border:0;touch-action:none;cursor:pointer}
+.sh{top:12px;width:27%;max-width:150px;height:46px;background:var(--btn);color:var(--btnInk);font-weight:700;font-size:17px;border-radius:12px 12px 8px 8px;box-shadow:0 3px 0 #0006}
+#kL{left:14px}#kR{right:14px}
+#dpad{left:5%;top:52%;width:var(--dp);height:var(--dp);transform:translateY(-50%);--dp:clamp(128px,40vw,186px)}
+#dpad i{position:absolute;background:var(--btn);border-radius:8px;box-shadow:0 3px 0 #0006}
+#dpad .h{left:0;right:0;top:33%;height:34%}#dpad .v{top:0;bottom:0;left:33%;width:34%}
+#dpad u{position:absolute;width:0;height:0;border:9px solid transparent;opacity:.75}
+#dpad .au{top:9%;left:50%;margin-left:-9px;border-bottom-color:var(--btnInk);border-top:0}
+#dpad .ad{bottom:9%;left:50%;margin-left:-9px;border-top-color:var(--btnInk);border-bottom:0}
+#dpad .al{left:9%;top:50%;margin-top:-9px;border-right-color:var(--btnInk);border-left:0}
+#dpad .ar{right:9%;top:50%;margin-top:-9px;border-left-color:var(--btnInk);border-right:0}
+#dpad.U .au,#dpad.D .ad,#dpad.L .al,#dpad.R .ar{opacity:1;border-color:transparent}
+#dpad.U .au{border-bottom-color:var(--acc)}#dpad.D .ad{border-top-color:var(--acc)}#dpad.L .al{border-right-color:var(--acc)}#dpad.R .ar{border-left-color:var(--acc)}
+.ab{width:var(--ab);height:var(--ab);border-radius:50%;background:var(--acc);color:#fff;font-weight:800;font-size:22px;box-shadow:0 4px 0 var(--acc2);--ab:clamp(62px,19vw,84px)}
+#kA{right:5%;top:calc(52% - var(--ab)*1.05)}#kB{right:calc(5% + var(--ab)*1.15);top:calc(52% - var(--ab)*.25)}
+.ss{bottom:calc(16px + env(safe-area-inset-bottom,0px)*0);height:30px;width:84px;border-radius:15px;background:var(--btn);color:var(--btnInk);font-size:11px;font-weight:700;letter-spacing:.04em;box-shadow:0 2px 0 #0006}
+#kSel{left:calc(50% - 92px)}#kSta{left:calc(50% + 8px)}
+.k.on{filter:brightness(1.35);transform:translateY(2px);box-shadow:none}
+#dpad.on{filter:none;transform:translateY(-50%)}
+#toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:#111c;color:#fff;padding:9px 16px;border-radius:20px;font-size:14px;max-width:90vw;text-align:center;pointer-events:none;z-index:9}
+#menu{position:fixed;inset:0;z-index:8;background:#0008;display:flex;align-items:flex-end;justify-content:center}
+#sheet{width:100%;max-width:560px;max-height:88vh;overflow:auto;background:var(--case);border-radius:18px 18px 0 0;padding:16px max(16px,env(safe-area-inset-left,0px)) calc(18px + env(safe-area-inset-bottom,0px));-webkit-user-select:text;user-select:text}
+#sheet h2{margin:2px 0 10px;font-size:18px}
+#sheet h3{margin:14px 0 6px;font-size:13px;color:var(--mute);font-weight:600}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+.mb{flex:1 1 0;min-height:46px;padding:6px 10px;border:0;border-radius:12px;background:var(--case2);font-size:15px;cursor:pointer;line-height:1.2}
+.mb small{display:block;font-size:11px;color:var(--mute)}
+.mb.prim{background:var(--acc);color:#fff}
+.mb[aria-pressed=true]{outline:2px solid var(--acc)}
+#help{font-size:13px;color:var(--mute);margin:12px 0 0;padding-left:18px}
+#help li{margin:3px 0}
+@media (orientation:landscape){
+  #app{display:block}
+  #bar{position:absolute;top:env(safe-area-inset-top,0px);left:50%;transform:translateX(-50%);height:34px;z-index:3;
+    width:min(calc(100vw - 2*var(--side)),calc((100vh - 34px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px)) * 1.5));padding:0 4px}
+  #bar .tb{height:28px;font-size:13px}
+  #stage{position:absolute;top:calc(34px + env(safe-area-inset-top,0px));bottom:env(safe-area-inset-bottom,0px);left:50%;transform:translateX(-50%);max-height:none;
+    width:min(calc(100vw - 2*var(--side)),calc((100vh - 34px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px)) * 1.5));aspect-ratio:auto;border-radius:8px 8px 0 0}
+  #pad{position:absolute;inset:0;pointer-events:none}
+  #pad .k{pointer-events:auto}
+  .sh{width:calc(var(--side) - 28px);top:calc(10px + env(safe-area-inset-top,0px))}
+  #kL{left:calc(14px + env(safe-area-inset-left,0px))}#kR{right:calc(14px + env(safe-area-inset-right,0px))}
+  #dpad{--dp:min(calc(var(--side) - 16px),44vh,190px);left:calc(8px + env(safe-area-inset-left,0px));top:55%}
+  .ab{--ab:min(calc(var(--side)*.42),21vh,84px)}
+  #kA{right:calc(8px + env(safe-area-inset-right,0px));top:calc(55% - var(--ab)*1.05)}
+  #kB{right:calc(8px + env(safe-area-inset-right,0px) + var(--ab)*1.1);top:calc(55% - var(--ab)*.2)}
+  .ss{bottom:calc(10px + env(safe-area-inset-bottom,0px));width:min(84px,calc(var(--side)/2 - 12px))}
+  #kSel{left:calc(10px + env(safe-area-inset-left,0px))}#kSta{left:auto;right:calc(10px + env(safe-area-inset-right,0px))}
+}
+@media (prefers-reduced-motion:reduce){.k.on{transform:none}}
+</style>
+
+<div id="app">
+  <div id="bar">
+    <b id="title">GBA<small>웹 에뮬레이터</small></b>
+    <button class="tb" id="bOpen" type="button">롬 열기</button>
+    <button class="tb" id="bMenu" type="button">메뉴</button>
+  </div>
+  <div id="stage">
+    <canvas id="screen" width="240" height="160"></canvas>
+    <div id="info" hidden></div>
+    <div id="start">
+      <h1>GBA 웹 에뮬레이터</h1>
+      <p>휴대폰에 있는 .gba 파일을 고르세요. 파일은 이 기기 안에서만 읽고 어디에도 올리지 않습니다.</p>
+      <button id="pick" type="button">롬 파일 고르기</button>
+      <p id="last" hidden></p>
+      <p>32MB가 넘는 M480 확장 롬과 일반 GBA 롬을 모두 실행합니다.</p>
+    </div>
+  </div>
+  <div id="pad">
+    <button class="k sh" id="kL" data-k="L" type="button" aria-label="L 버튼">L</button>
+    <button class="k sh" id="kR" data-k="R" type="button" aria-label="R 버튼">R</button>
+    <div class="k" id="dpad" role="group" aria-label="방향키"><i class="h"></i><i class="v"></i><u class="au"></u><u class="ad"></u><u class="al"></u><u class="ar"></u></div>
+    <button class="k ab" id="kA" data-k="A" type="button">A</button>
+    <button class="k ab" id="kB" data-k="B" type="button">B</button>
+    <button class="k ss" id="kSel" data-k="SELECT" type="button">SELECT</button>
+    <button class="k ss" id="kSta" data-k="START" type="button">START</button>
+  </div>
+</div>
+
+<div id="menu" hidden>
+  <div id="sheet" role="dialog" aria-label="메뉴">
+    <h2>메뉴</h2>
+    <div class="row"><button class="mb prim" id="mOpen" type="button">롬 파일 고르기</button><button class="mb" id="mClose" type="button">닫고 계속하기</button></div>
+    <h3>상태 저장 (지금 장면 그대로)</h3>
+    <div class="row" id="saveRow"></div>
+    <h3>상태 불러오기</h3>
+    <div class="row" id="loadRow"></div>
+    <h3>게임 세이브 (SRAM, 자동 저장됨)</h3>
+    <div class="row"><button class="mb" id="mExport" type="button">세이브 내보내기</button><button class="mb" id="mImport" type="button">세이브 가져오기</button></div>
+    <h3>설정</h3>
+    <div class="row">
+      <button class="mb" id="mSound" type="button" aria-pressed="true">소리</button>
+      <button class="mb" id="mFast" type="button" aria-pressed="false">빨리 감기</button>
+      <button class="mb" id="mInfo" type="button" aria-pressed="false">정보 표시</button>
+    </div>
+    <div class="row" style="margin-top:8px"><button class="mb" id="mReset" type="button">처음부터 다시 시작</button></div>
+    <ul id="help">
+      <li>게임 세이브는 이 브라우저에 자동 저장됩니다. 가끔 "세이브 내보내기"로 파일을 따로 보관해 두세요.</li>
+      <li>아이폰: 소리는 화면을 한 번 누른 뒤에 나옵니다. 무음 모드에서는 소리가 안 날 수 있습니다.</li>
+      <li>홈 화면에 추가: 사파리 공유 버튼 → "홈 화면에 추가", 안드로이드 크롬 메뉴 → "홈 화면에 추가".</li>
+      <li>블루투스 패드: 연결 후 아무 버튼이나 누르면 인식됩니다. 키보드: 방향키, X=A, Z=B, A=L, S=R, Enter=START, Shift=SELECT.</li>
+    </ul>
+  </div>
+</div>
+<div id="toast" hidden></div>
+<input type="file" id="fRom" hidden>
+<input type="file" id="fSav" hidden>
+
+<script type="text/plain" id="wsrc">__WORKER_SRC__</script>
+<script type="text/plain" id="asrc">__AUDIO_SRC__</script>
+<script>
+{
+const $ = (s) => document.getElementById(s);
+const FPS = 16777216 / 280896;                 /* 59.7275 */
+const K = { B: 1, SELECT: 4, START: 8, UP: 16, DOWN: 32, LEFT: 64, RIGHT: 128, A: 256, L: 1024, R: 2048 };
+let worker = null, running = false, busy = false, paused = false;
+let romKey = '', romName = '', romBig = false;
+let touchMask = 0, keyMask = 0, padMask = 0;
+let soundOn = true, fast = false, showInfo = false;
+let ctx2d = $('screen').getContext('2d'), img = ctx2d.createImageData(240, 160);
+let reqId = 1; const pending = new Map();
+let fpsCount = 0, fpsShown = 0, fpsT = performance.now(), lastInfo = null;
+
+/* ---------- 작은 도구 ---------- */
+let toastT = 0;
+function toast(msg, ms) {
+  const t = $('toast'); t.textContent = msg; t.hidden = false;
+  clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, ms || 2600);
+}
+function ls(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } }
+
+const idb = (() => {
+  let p = null;
+  function open() {
+    return p || (p = new Promise((res, rej) => {
+      const r = indexedDB.open('m480-gba-web', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('kv');
+      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    }));
+  }
+  async function op(mode, fn) {
+    const db = await open();
+    return new Promise((res, rej) => {
+      const tx = db.transaction('kv', mode), st = tx.objectStore('kv'), q = fn(st);
+      tx.oncomplete = () => res(q && q.result); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error);
+    });
+  }
+  return {
+    get: (k) => op('readonly', (s) => s.get(k)).catch(() => undefined),
+    set: (k, v) => op('readwrite', (s) => s.put(v, k))
+  };
+})();
+try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
+
+function call(msg, transfer) {
+  return new Promise((res, rej) => {
+    const id = reqId++; pending.set(id, { res, rej });
+    msg.id = id; worker.postMessage(msg, transfer || []);
+  });
+}
+
+/* ---------- 롬 열기 ---------- */
+let workerURL = null;
+function makeWorker() {
+  if (!workerURL) workerURL = URL.createObjectURL(new Blob([$('wsrc').textContent], { type: 'text/javascript' }));
+  const w = new Worker(workerURL);
+  w.onmessage = onWorker;
+  w.onerror = (e) => { toast('에뮬레이터 오류: ' + (e.message || '알 수 없음'), 6000); };
+  return w;
+}
+
+async function openRom(f) {
+  if (!f) return;
+  if (f.size < 192) { toast('GBA 롬 파일이 아닌 것 같습니다.'); return; }
+  if (f.size > 512 * 1048576) { toast('512MB보다 큰 파일은 열 수 없습니다.'); return; }
+  if (running) await flushSram();
+  if (worker) worker.terminate();
+  running = false; busy = false;
+  romName = f.name; romKey = f.name + '|' + f.size;
+  $('title').innerHTML = ''; $('title').append(romName.replace(/\.gba$/i, ''));
+  toast('불러오는 중…', 8000);
+  const sram = await idb.get('sram:' + romKey);
+  worker = makeWorker();
+  worker.postMessage({ t: 'open', file: f, sram: sram || null });
+}
+
+function onLoaded(m) {
+  if (!m.ok) { toast('이 파일을 열 수 없습니다. GBA 롬인지 확인하세요.', 5000); return; }
+  romBig = m.big; lastInfo = m;
+  $('start').hidden = true;
+  running = true; paused = false; acc = 0; last = performance.now();
+  ls('m480.last', romName);
+  toast(romBig ? 'M480 확장 롬 (' + Math.round(fileSizeMB()) + 'MB): 뱅크 전환 사용' : '시작합니다', 2600);
+  updInfo();
+}
+function fileSizeMB() { return Number(romKey.split('|').pop()) / 1048576; }
+
+/* ---------- 작업 스레드 메시지 ---------- */
+function onWorker(e) {
+  const m = e.data;
+  if (m.t === 'loaded') return onLoaded(m);
+  if (m.t === 'frame') {
+    busy = false;
+    fpsCount += m.n;
+    if (m.px) { img.data.set(new Uint8ClampedArray(m.px)); ctx2d.putImageData(img, 0, 0); }
+    if (m.au && soundOn && !fast) audioPush(m.au);
+    if (m.sram) saveSram(m.sram);
+    if (m.banks) { const ch = !lastInfo || !lastInfo.banks || lastInfo.banks.join() !== m.banks.join(); lastInfo = m; if (ch) updInfo(); }
+    return;
+  }
+  if (m.t === 'error') toast('오류: ' + m.msg, 6000);
+  const p = pending.get(m.id);
+  if (p) { pending.delete(m.id); p.res(m); }
+}
+
+/* ---------- 게임 세이브 (SRAM) ---------- */
+let lastSramSave = 0;
+function saveSram(buf) {
+  if (!romKey) return;
+  idb.set('sram:' + romKey, buf).then(() => { lastSramSave = Date.now(); })
+    .catch(() => toast('자동 저장이 안 됩니다. 세이브 내보내기를 이용하세요.', 5000));
+}
+async function flushSram() {
+  if (!running || !worker) return;
+  const r = await call({ t: 'getSram' });
+  await idb.set('sram:' + romKey, r.sram).catch(() => {});
+}
+
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(u) { let c = 0xFFFFFFFF; for (let i = 0; i < u.length; i++) c = CRC[(c ^ u[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+function makeZip(name, data) {           /* 압축 없는 zip 한 파일 */
+  const nm = new TextEncoder().encode(name), crc = crc32(data), n = data.length;
+  const lh = new DataView(new ArrayBuffer(30)), cd = new DataView(new ArrayBuffer(46)), ed = new DataView(new ArrayBuffer(22));
+  lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x800, true);
+  lh.setUint32(14, crc, true); lh.setUint32(18, n, true); lh.setUint32(22, n, true); lh.setUint16(26, nm.length, true);
+  cd.setUint32(0, 0x02014b50, true); cd.setUint16(4, 20, true); cd.setUint16(6, 20, true); cd.setUint16(8, 0x800, true);
+  cd.setUint32(16, crc, true); cd.setUint32(20, n, true); cd.setUint32(24, n, true); cd.setUint16(28, nm.length, true);
+  const cdOff = 30 + nm.length + n;
+  ed.setUint32(0, 0x06054b50, true); ed.setUint16(8, 1, true); ed.setUint16(10, 1, true);
+  ed.setUint32(12, 46 + nm.length, true); ed.setUint32(16, cdOff, true);
+  return new Blob([lh, nm, data, cd, nm, ed]);
+}
+async function readSaveFile(f) {
+  const u = new Uint8Array(await f.arrayBuffer());
+  if (u[0] === 0x50 && u[1] === 0x4B) {   /* zip 이면 안의 첫 파일 */
+    const dv = new DataView(u.buffer), method = dv.getUint16(8, true), cs = dv.getUint32(18, true);
+    const off = 30 + dv.getUint16(26, true) + dv.getUint16(28, true), body = u.subarray(off, off + cs);
+    if (method === 0) return body;
+    if (method === 8 && typeof DecompressionStream === 'function') {
+      const s = new Blob([body]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+      return new Uint8Array(await new Response(s).arrayBuffer());
+    }
+    throw new Error('zip');
+  }
+  return u;
+}
+async function exportSave() {
+  if (!running) { toast('먼저 롬을 여세요.'); return; }
+  const r = await call({ t: 'getSram' });
+  const data = new Uint8Array(r.sram), base = romName.replace(/\.gba$/i, '');
+  let dl = null;
+  try { dl = window.claude && window.claude.use ? await window.claude.use('downloads') : null; } catch (e) { dl = null; }
+  if (dl) {
+    try { await dl.save({ filename: base + '_save.zip', data: makeZip(base + '.sav', data) }); toast('세이브를 zip으로 내보냈습니다 (안에 .sav 파일).', 4000); }
+    catch (e) { if (e && e.code !== 'declined') toast('내보내기 실패: ' + (e.message || e.code), 5000); }
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([data], { type: 'application/octet-stream' }));
+  a.download = base + '.sav'; document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 20000);
+  toast(base + '.sav 파일로 내보냈습니다.');
+}
+async function importSave(f) {
+  if (!running) { toast('먼저 롬을 여세요.'); return; }
+  let u;
+  try { u = await readSaveFile(f); } catch (e) { toast('세이브 파일을 읽을 수 없습니다.'); return; }
+  if (!u.length || u.length > 0x20000) { toast('세이브 파일 크기가 맞지 않습니다 (128KB 이하).'); return; }
+  const buf = u.slice().buffer;
+  await call({ t: 'setSram', sram: buf.slice(0) }, []);
+  await idb.set('sram:' + romKey, buf).catch(() => {});
+  closeMenu();
+  toast('세이브를 가져와 게임을 다시 시작했습니다.', 3500);
+}
+
+/* ---------- 상태 저장 ---------- */
+async function saveState(slot) {
+  if (!running) return;
+  const r = await call({ t: 'saveState' });
+  if (!r.ok) { toast('상태 저장 실패'); return; }
+  try { await idb.set('state:' + romKey + ':' + slot, { data: r.state, time: Date.now() }); toast(slot + '번에 저장했습니다.'); }
+  catch (e) { toast('저장 공간에 쓸 수 없습니다.'); }
+  closeMenu();
+}
+async function loadState(slot) {
+  if (!running) return;
+  const s = await idb.get('state:' + romKey + ':' + slot);
+  if (!s) { toast(slot + '번은 비어 있습니다.'); return; }
+  const r = await call({ t: 'loadState', state: s.data.slice(0) });
+  toast(r.ok ? slot + '번을 불러왔습니다.' : '불러오기 실패 (다른 롬의 상태일 수 있음)');
+  closeMenu();
+}
+function fmtTime(t) { const d = new Date(t); return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); }
+async function fillSlots() {
+  const sr = $('saveRow'), lr = $('loadRow');
+  sr.textContent = ''; lr.textContent = '';
+  for (let i = 1; i <= 3; i++) {
+    const s = running ? await idb.get('state:' + romKey + ':' + i) : null;
+    const t = s ? fmtTime(s.time) : '비어 있음';
+    const b1 = document.createElement('button'); b1.className = 'mb'; b1.type = 'button';
+    b1.append(i + '번 저장'); const sm1 = document.createElement('small'); sm1.textContent = t; b1.append(sm1);
+    b1.onclick = () => saveState(i); b1.disabled = !running; sr.append(b1);
+    const b2 = document.createElement('button'); b2.className = 'mb'; b2.type = 'button';
+    b2.append(i + '번 불러오기'); const sm2 = document.createElement('small'); sm2.textContent = t; b2.append(sm2);
+    b2.onclick = () => loadState(i); b2.disabled = !s; lr.append(b2);
+  }
+}
+
+/* ---------- 메뉴 ---------- */
+function openMenu() { paused = true; fillSlots(); $('menu').hidden = false; }
+function closeMenu() { $('menu').hidden = true; paused = false; last = performance.now(); acc = 0; }
+function setToggle(id, v) { $(id).setAttribute('aria-pressed', v ? 'true' : 'false'); }
+$('bMenu').onclick = openMenu;
+$('mClose').onclick = closeMenu;
+$('menu').addEventListener('click', (e) => { if (e.target === $('menu')) closeMenu(); });
+$('bOpen').onclick = $('pick').onclick = $('mOpen').onclick = () => { $('fRom').value = ''; $('fRom').click(); };
+$('fRom').onchange = () => { const f = $('fRom').files[0]; closeMenu(); openRom(f); };
+$('mExport').onclick = exportSave;
+$('mImport').onclick = () => { $('fSav').value = ''; $('fSav').click(); };
+$('fSav').onchange = () => { const f = $('fSav').files[0]; if (f) importSave(f); };
+$('mReset').onclick = async () => { if (running) { await call({ t: 'reset' }); toast('처음부터 다시 시작합니다.'); } closeMenu(); };
+$('mSound').onclick = () => { soundOn = !soundOn; setToggle('mSound', soundOn); if (!soundOn) audioClear(); };
+$('mFast').onclick = () => { fast = !fast; setToggle('mFast', fast); audioClear(); };
+$('mInfo').onclick = () => { showInfo = !showInfo; setToggle('mInfo', showInfo); $('info').hidden = !showInfo; ls('m480.info', showInfo ? '1' : '0'); };
+if (ls('m480.info') === '1') { showInfo = true; setToggle('mInfo', true); $('info').hidden = false; }
+{ const l = ls('m480.last'); if (l) { $('last').hidden = false; $('last').textContent = '지난번 파일: ' + l + ' (같은 파일을 다시 고르세요)'; } }
+
+/* ---------- 소리 ---------- */
+let actx = null, anode = null, sp = null;
+async function initAudio() {
+  if (actx) { if (actx.state !== 'running') actx.resume().catch(() => {}); return; }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  actx = new AC({ latencyHint: 'interactive' });
+  actx.resume().catch(() => {});
+  try {
+    const url = URL.createObjectURL(new Blob([$('asrc').textContent], { type: 'text/javascript' }));
+    await actx.audioWorklet.addModule(url);
+    anode = new AudioWorkletNode(actx, 'gba-out', { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { srcRate: 65536 } });
+    anode.connect(actx.destination);
+  } catch (e) {
+    /* AudioWorklet 이 안 되면 ScriptProcessor 로 */
+    const q = []; let qi = 0, frac = 0; const step = 65536 / actx.sampleRate;
+    sp = actx.createScriptProcessor(2048, 0, 2);
+    sp.onaudioprocess = (ev) => {
+      const L = ev.outputBuffer.getChannelData(0), R = ev.outputBuffer.getChannelData(1);
+      for (let i = 0; i < L.length; i++) {
+        while (q.length && qi >= q[0].length / 2) { qi -= q[0].length / 2; q.shift(); }
+        if (!q.length) { L[i] = R[i] = 0; continue; }
+        const b = q[0], j = Math.floor(qi) * 2; L[i] = b[j] / 32768; R[i] = b[j + 1] / 32768;
+        qi += step;
+      }
+      while (q.length > 12) q.shift();
+    };
+    sp.q = q; sp.connect(actx.destination);
+  }
+}
+function audioPush(buf) {
+  if (anode) anode.port.postMessage(buf, [buf]);
+  else if (sp) sp.q.push(new Int16Array(buf));
+}
+function audioClear() { if (anode) anode.port.postMessage('clear'); else if (sp) sp.q.length = 0; }
+['pointerdown', 'touchend', 'keydown'].forEach((ev) => window.addEventListener(ev, initAudio, { capture: true, passive: true }));
+
+/* ---------- 화면 터치 버튼 ---------- */
+const keyEls = [...document.querySelectorAll('[data-k]')], dpad = $('dpad');
+const touches = new Map();
+function hitTest(x, y) {
+  let m = 0;
+  const d = dpad.getBoundingClientRect(), pad = d.width * 0.18;
+  if (x >= d.left - pad && x <= d.right + pad && y >= d.top - pad && y <= d.bottom + pad) {
+    const dx = (x - (d.left + d.width / 2)) / (d.width / 2), dy = (y - (d.top + d.height / 2)) / (d.height / 2);
+    if (dx * dx + dy * dy > 0.04) {
+      const a = Math.atan2(dy, dx) * 180 / Math.PI;     /* 0=오른쪽, 90=아래 */
+      if (a > -67.5 && a < 67.5) m |= K.RIGHT;
+      if (a > 22.5 && a < 157.5) m |= K.DOWN;
+      if (a > 112.5 || a < -112.5) m |= K.LEFT;
+      if (a > -157.5 && a < -22.5) m |= K.UP;
+    }
+    return m;
+  }
+  for (const el of keyEls) {
+    const r = el.getBoundingClientRect(), g = el.classList.contains('ab') ? 10 : 6;
+    if (x >= r.left - g && x <= r.right + g && y >= r.top - g && y <= r.bottom + g) m |= K[el.dataset.k];
+  }
+  return m;
+}
+function recalcTouch() {
+  let m = 0;
+  for (const t of touches.values()) m |= t;
+  if (m & ~touchMask & 0xFFF && navigator.vibrate) { try { navigator.vibrate(8); } catch (e) {} }
+  touchMask = m; showPressed();
+}
+function showPressed() {
+  const m = touchMask | keyMask | padMask;
+  for (const el of keyEls) el.classList.toggle('on', !!(m & K[el.dataset.k]));
+  dpad.className = 'k' + (m & K.UP ? ' U' : '') + (m & K.DOWN ? ' D' : '') + (m & K.LEFT ? ' L' : '') + (m & K.RIGHT ? ' R' : '');
+}
+function onTouch(e) {
+  let used = false;
+  for (const t of e.changedTouches) {
+    if (e.type === 'touchend' || e.type === 'touchcancel') { if (touches.delete(t.identifier)) used = true; continue; }
+    if (e.type === 'touchstart' && !e.target.closest('#pad')) continue;
+    if (e.type === 'touchmove' && !touches.has(t.identifier)) continue;
+    touches.set(t.identifier, hitTest(t.clientX, t.clientY)); used = true;
+  }
+  if (used) { e.preventDefault(); recalcTouch(); }
+}
+['touchstart', 'touchmove', 'touchend', 'touchcancel'].forEach((ev) => document.addEventListener(ev, onTouch, { passive: false }));
+/* 마우스 (컴퓨터에서 시험할 때) */
+let mouseDown = false;
+$('pad').addEventListener('pointerdown', (e) => { if (e.pointerType !== 'mouse') return; mouseDown = true; touches.set('m', hitTest(e.clientX, e.clientY)); recalcTouch(); });
+window.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse' && mouseDown) { touches.set('m', hitTest(e.clientX, e.clientY)); recalcTouch(); } });
+window.addEventListener('pointerup', (e) => { if (e.pointerType === 'mouse' && mouseDown) { mouseDown = false; touches.delete('m'); recalcTouch(); } });
+document.addEventListener('contextmenu', (e) => { if (e.target.closest('#pad,#stage')) e.preventDefault(); });
+
+/* ---------- 키보드 ---------- */
+const KEYMAP = { ArrowUp: K.UP, ArrowDown: K.DOWN, ArrowLeft: K.LEFT, ArrowRight: K.RIGHT, KeyX: K.A, KeyK: K.A, KeyZ: K.B, KeyJ: K.B,
+  KeyA: K.L, KeyQ: K.L, KeyS: K.R, KeyW: K.R, Enter: K.START, ShiftLeft: K.SELECT, ShiftRight: K.SELECT, Backspace: K.SELECT };
+window.addEventListener('keydown', (e) => {
+  if (!$('menu').hidden) { if (e.code === 'Escape') closeMenu(); return; }
+  if (e.code === 'Escape') { openMenu(); return; }
+  const k = KEYMAP[e.code]; if (k) { keyMask |= k; showPressed(); e.preventDefault(); }
+});
+window.addEventListener('keyup', (e) => { const k = KEYMAP[e.code]; if (k) { keyMask &= ~k; showPressed(); } });
+window.addEventListener('blur', () => { keyMask = 0; touches.clear(); touchMask = 0; showPressed(); });
+
+/* ---------- 게임패드 (블루투스) ---------- */
+const GP = [[0, K.B], [1, K.A], [2, K.B], [3, K.A], [4, K.L], [5, K.R], [6, K.L], [7, K.R], [8, K.SELECT], [9, K.START],
+  [12, K.UP], [13, K.DOWN], [14, K.LEFT], [15, K.RIGHT]];
+let gpSeen = false;
+function pollPads() {
+  if (!navigator.getGamepads) return;
+  let m = 0;
+  for (const p of navigator.getGamepads()) {
+    if (!p || !p.connected) continue;
+    for (const [i, k] of GP) if (p.buttons[i] && p.buttons[i].pressed) m |= k;
+    const ax = p.axes[0] || 0, ay = p.axes[1] || 0;
+    if (ax < -0.5) m |= K.LEFT; if (ax > 0.5) m |= K.RIGHT; if (ay < -0.5) m |= K.UP; if (ay > 0.5) m |= K.DOWN;
+    if (!gpSeen) { gpSeen = true; toast('게임패드 연결됨: ' + (p.id || '').slice(0, 40)); }
+  }
+  if (m !== padMask) { padMask = m; showPressed(); }
+}
+window.addEventListener('gamepadconnected', () => { gpSeen = false; });
+
+/* ---------- 돌리기 ---------- */
+let last = performance.now(), acc = 0;
+function updInfo() {
+  if (!showInfo) return;
+  const i = lastInfo;
+  $('info').textContent = fpsShown + ' fps' + (i && i.banks ? (romBig ? ' · 뱅크 ' + i.banks.join(' ') : ' · 일반 롬') + ' · 읽음 ' + i.mbRead.toFixed(0) + 'MB' : '');
+}
+function tick(now) {
+  requestAnimationFrame(tick);
+  pollPads();
+  if (now - fpsT >= 1000) { fpsShown = Math.round(fpsCount * 1000 / (now - fpsT)); fpsCount = 0; fpsT = now; updInfo(); }
+  if (!running || paused) { last = now; return; }
+  let dt = now - last; last = now;
+  if (dt > 200) dt = 200;
+  acc += dt * FPS / 1000 * (fast ? 3 : 1);
+  if (busy) return;
+  let n = Math.floor(acc);
+  if (n < 1) return;
+  const cap = fast ? 9 : 4;
+  if (n > cap) { n = cap; acc = cap; }
+  acc -= n;
+  busy = true;
+  worker.postMessage({ t: 'run', n, keys: touchMask | keyMask | padMask, mute: !soundOn || fast, info: showInfo });
+}
+requestAnimationFrame(tick);
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { flushSram(); audioClear(); }
+  else { last = performance.now(); acc = 0; if (actx && actx.state !== 'running') actx.resume().catch(() => {}); }
+});
+window.addEventListener('pagehide', () => { flushSram(); });
+
+/* 홈 화면 추가용 정보 (페이지가 다른 곳에 감싸여 게시될 때를 위해 스크립트로도 넣는다) */
+[['manifest', 'manifest.webmanifest'], ['apple-touch-icon', 'apple-touch-icon.png'], ['icon', 'icon-192.png']].forEach(([rel, href]) => {
+  if (!document.querySelector('link[rel="' + rel + '"]')) { const l = document.createElement('link'); l.rel = rel; l.href = href; document.head.append(l); }
+});
+if ('serviceWorker' in navigator && location.protocol === 'https:' && document.documentElement.dataset.sw === '1') {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+
+/* 시험용 (자동 확인 스크립트가 씀) */
+window.__gba = { openRom, get running() { return running; }, get info() { return lastInfo; }, get fps() { return fpsShown; },
+  saveState, loadState, flushSram, exportSave, call: (m) => call(m) };
+}
+</script>

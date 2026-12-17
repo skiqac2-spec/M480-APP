@@ -72,3 +72,9 @@ M480Rom/M480Rom-preview.exe
 M480Rom/res.o
 M480Rom/pcres.o
 M480Rom/out/
+# M480Emu 웹판: 빌드 중간 파일, 시험 롬(직접 만드는 48MB 파일)
+M480Emu/web/work/
+M480Emu/web/out/
+M480Emu/web/test/testrom/*.gba
+M480Emu/web/test/testrom/*.elf
+M480Emu/web/test/testrom/*.bin
