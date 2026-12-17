@@ -1,0 +1,88 @@
+name: M480 GBA (Android)
+
+on:
+  push:
+    branches: [emu-android]
+    paths:
+      - 'M480EmuAndroid/**'
+      - '.github/workflows/m480emu-android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: M480EmuAndroid
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools for the core tests
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q gcc-arm-none-eabi g++-aarch64-linux-gnu qemu-user python3-pil
+
+      - name: Core mapper tests (x86_64 + arm64 dynarec under qemu)
+        run: test/run_core_tests.sh "$RUNNER_TEMP/core"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Build APK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;26.3.11579264" "cmake;3.22.1" "platforms;android-34" "build-tools;34.0.0" > /dev/null
+          ./gradlew --no-daemon assembleRelease
+          mkdir -p "$RUNNER_TEMP/apk"
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/apk/M480GBA.apk"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs "$RUNNER_TEMP/apk/M480GBA.apk"
+
+      - name: Enable KVM for the Android emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run the APK in an Android emulator (test ROMs, screenshots)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          working-directory: M480EmuAndroid
+          script: test/emulator_test.sh "$RUNNER_TEMP/apk/M480GBA.apk" "$RUNNER_TEMP/core" "$RUNNER_TEMP/shots"
+
+      - name: Check screenshots
+        run: python3 test/check_shots.py "$RUNNER_TEMP/shots"
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: M480GBA-android
+          path: |
+            ${{ runner.temp }}/apk/M480GBA.apk
+            ${{ runner.temp }}/shots
+            ${{ runner.temp }}/core/*/*.png
+
+      - name: Put the APK and screenshots on the branch
+        working-directory: .
+        run: |
+          mkdir -p downloads/M480EmuAndroid M480EmuAndroid/test/screenshots
+          cp "$RUNNER_TEMP/apk/M480GBA.apk" downloads/M480EmuAndroid/M480GBA.apk
+          cp "$RUNNER_TEMP"/shots/*.png M480EmuAndroid/test/screenshots/
+          cp "$RUNNER_TEMP/core/arm64-test64-drc/switched.png" M480EmuAndroid/test/screenshots/core-arm64-test64-switched.png
+          cp "$RUNNER_TEMP/core/arm64-test64-drc/default.png" M480EmuAndroid/test/screenshots/core-arm64-test64-default.png
+          sha256sum downloads/M480EmuAndroid/M480GBA.apk | cut -d' ' -f1 > downloads/M480EmuAndroid/M480GBA.apk.sha256
+          git config user.name "github-actions[bot]"
+          git config user.email "41898333+github-actions[bot]@users.noreply.github.com"
+          git add downloads/M480EmuAndroid M480EmuAndroid/test/screenshots
+          git diff --cached --quiet && exit 0
+          git commit -m "M480 GBA (Android): APK, 스크린샷 갱신 [skip ci]"
+          for i in 1 2 3; do git pull --rebase origin emu-android && git push origin HEAD:emu-android && break; sleep 5; done

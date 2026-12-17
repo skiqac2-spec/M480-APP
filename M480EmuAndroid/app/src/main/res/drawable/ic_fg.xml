@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- simple handheld: body, screen, d-pad, two buttons -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#EDE7F6" android:pathData="M24,38 h60 a10,10 0 0 1 10,10 v18 a10,10 0 0 1 -10,10 h-60 a10,10 0 0 1 -10,-10 v-18 a10,10 0 0 1 10,-10 z" />
+    <path android:fillColor="#263238" android:pathData="M38,44 h32 v20 h-32 z" />
+    <path android:fillColor="#7FD1B9" android:pathData="M41,47 h26 v14 h-26 z" />
+    <path android:fillColor="#455A64" android:pathData="M23,54 h4 v-4 h4 v4 h4 v4 h-4 v4 h-4 v-4 h-4 z" />
+    <path android:fillColor="#E53935" android:pathData="M84,52 m-3.5,0 a3.5,3.5 0 1 0 7,0 a3.5,3.5 0 1 0 -7,0" />
+    <path android:fillColor="#E53935" android:pathData="M77,59 m-3.5,0 a3.5,3.5 0 1 0 7,0 a3.5,3.5 0 1 0 -7,0" />
+</vector>

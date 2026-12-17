@@ -72,3 +72,13 @@ M480Rom/M480Rom-preview.exe
 M480Rom/res.o
 M480Rom/pcres.o
 M480Rom/out/
+M480EmuAndroid/app/src/main/cpp/gpsp/
+M480EmuAndroid/app/build/
+M480EmuAndroid/app/.cxx/
+M480EmuAndroid/build/
+M480EmuAndroid/.gradle/
+M480EmuAndroid/local.properties
+M480EmuAndroid/test/testrom/build/
+M480EmuAndroid/test/harness/out-*/
+M480EmuAndroid/test/out/
+M480EmuAndroid/**/*.gba
