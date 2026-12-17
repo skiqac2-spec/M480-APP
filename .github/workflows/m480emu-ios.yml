@@ -1,0 +1,54 @@
+name: M480EmuIOS (iPhone GBA)
+
+on:
+  push:
+    branches: [emu-ios]
+    paths:
+      - 'M480EmuIOS/**'
+      - '.github/workflows/m480emu-ios.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: M480EmuIOS
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: gpSP + M480 매퍼 패치
+        run: ./core/fetch_core.sh build/gpsp
+
+      - name: 코어 단독 시험 (48MB/32MB 시험 롬, macOS arm64 네이티브, 인터프리터)
+        run: |
+          mkdir -p build
+          cd test && make -j4 check OPT=-O3 2>&1 | tee ../build/core-test.log
+          test ${PIPESTATUS[0]} -eq 0
+
+      - name: IPA 빌드 (서명 안 함)
+        run: ./build_ios.sh device
+
+      - name: 시뮬레이터 빌드
+        run: ./build_ios.sh simulator
+
+      - name: 시뮬레이터 화면 찍기
+        run: ./ci/sim_shots.sh 2>&1 | tee build/sim.log
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: M480EmuIOS
+          path: |
+            M480EmuIOS/build/M480GBA.ipa
+            M480EmuIOS/build/core-test.log
+            M480EmuIOS/build/sim.log
+            M480EmuIOS/build/test-out/*.png
+            M480EmuIOS/build/shots/*
+            M480EmuIOS/build/device/actool.log

@@ -1,0 +1,142 @@
+diff --git a/gba_memory.c b/gba_memory.c
+index 1e304ee..52fed9c 100644
+--- a/gba_memory.c
++++ b/gba_memory.c
+@@ -398,6 +398,16 @@ u32 gamepak_sticky_bit[1024/32];
+ // a lot.
+ RFILE *gamepak_file_large = NULL;
+ 
++/* M480 expanded ROM (files larger than 32MB, for M480Emu only).
++ * The upper half of the ROM space (0x09000000-0x09FFFFFF) is split into four
++ * 4MB windows.  Writing a 16-bit bank number to 0x08FFFFF0 + 2*w selects which
++ * 4MB block of the file window w shows (file offset = bank * 4MB).  Defaults
++ * are 4..7, i.e. the normal identity mapping, so ordinary ROMs never notice. */
++#define XROM_WINDOWS 4
++#define XROM_WIN_PAGES 128             /* 4MB / 32KB */
++u16 xrom_bank[XROM_WINDOWS] = { 4, 5, 6, 7 };
++static u32 xrom_file_pages(void) { return gamepak_file_blocks; }
++
+ // Writes to these respective locations should trigger an update
+ // so the related subsystem may react to it.
+ 
+@@ -1694,6 +1704,16 @@ float rumble_active_pct() {
+   return active_ticks / (GBC_BASE_RATE / 60);
+ }
+ 
++void xrom_set_bank(u32 w, u32 bank);
++void function_cc write_gpio(u32 address, u32 value);
++static void write_rom16(u32 address, u32 value)
++{
++  if ((address & 0x1FFFFF8) == 0x0FFFFF0)    /* 0x08FFFFF0..0x08FFFFF6 */
++    xrom_set_bank((address >> 1) & 3, value & 0xFFFF);
++  else
++    write_gpio(address & 0xFF, value);
++}
++
+ void function_cc write_gpio(u32 address, u32 value) {
+   u8 prev_value = gpio_regs[0];
+   switch(address) {
+@@ -1723,7 +1743,7 @@ void function_cc write_gpio(u32 address, u32 value) {
+ #define write_gpio8()                                                         \
+ 
+ #define write_gpio16()                                                        \
+-  write_gpio(address & 0xFF, value)                                           \
++  write_rom16(address, value)                                                 \
+ 
+ #define write_gpio32()                                                        \
+ 
+@@ -2515,6 +2535,11 @@ u8 *load_gamepak_page(u32 physical_index)
+   u32 file_index = physical_index;
+   if (gamepak_mirror_1m && gamepak_file_blocks != 0)
+     file_index %= gamepak_file_blocks;
++  else if (physical_index >= 512 && physical_index < 1024)
++  {
++    u32 w = (physical_index - 512) / XROM_WIN_PAGES;
++    file_index = (u32)xrom_bank[w] * XROM_WIN_PAGES + ((physical_index - 512) % XROM_WIN_PAGES);
++  }
+ 
+   filestream_seek(gamepak_file_large, file_index * (32 * 1024), SEEK_SET);
+   {
+@@ -2533,6 +2558,29 @@ u8 *load_gamepak_page(u32 physical_index)
+   return swap_location;
+ }
+ 
++/* Select the 4MB file block shown in window w (see xrom_bank above). */
++void xrom_set_bank(u32 w, u32 bank)
++{
++  u32 i, lo, hi;
++  if (w >= XROM_WINDOWS || gamepak_file_blocks <= 1024 || gamepak_mini_materialized)
++    return;                                  /* only for expanded (>32MB) files */
++  if (bank * XROM_WIN_PAGES >= gamepak_file_blocks || xrom_bank[w] == bank)
++    return;
++  xrom_bank[w] = (u16)bank;
++  lo = 512 + w * XROM_WIN_PAGES; hi = lo + XROM_WIN_PAGES;
++  /* drop every cached page of this window so the next access reloads it */
++  for (i = 0; i < 1024; i++)
++  {
++    s16 phy = gamepak_blk_queue[i].phy_rom;
++    if (phy >= (s32)lo && phy < (s32)hi)
++    {
++      map_rom_entry(read, phy, NULL, gamepak_size >> 15);
++      gamepak_blk_queue[i].phy_rom = -1;
++    }
++  }
++}
++
++
+ void init_gamepak_buffer(void)
+ {
+   unsigned i;
+@@ -2584,6 +2632,12 @@ void init_memory(void)
+   }
+ 
+   // Fill memory map regions, areas marked as NULL must be checked directly
++  { /* M480 expanded ROM: back to the power-on banks 4..7 on reset */
++    u32 w;
++    for (w = 0; w < XROM_WINDOWS; w++)
++      xrom_set_bank(w, 4 + w);
++  }
++
+   map_region(read, 0x0000000, 0x1000000, 1, bios_rom);
+   map_null(read, 0x1000000, 0x2000000);
+   map_region(read, 0x2000000, 0x3000000, 8, ewram);
+@@ -2775,6 +2829,13 @@ bool memory_read_savestate(const u8 *src)
+ 
+   rtc_data = rtc_data_array[0] | (((u64)rtc_data_array[1]) << 32);
+ 
++  {  /* expanded-ROM window banks (absent in older states: keep defaults) */
++    u32 xb, w;
++    if (bson_read_int32(memdoc, "xrom-banks", &xb))
++      for (w = 0; w < 4; w++)
++        xrom_set_bank(w, (xb >> (w * 8)) & 0xFF);
++  }
++
+   return true;
+ }
+ 
+@@ -2792,6 +2853,8 @@ unsigned memory_write_savestate(u8 *dst)
+   bson_write_bytes(dst, "palram", palette_ram, sizeof(palette_ram));
+   bson_write_bytes(dst, "ioregs", io_registers, sizeof(io_registers));
+   bson_write_int32(dst, "dma-bus", dma_bus_val);
++  bson_write_int32(dst, "xrom-banks", (u32)(xrom_bank[0] & 0xFF) | ((u32)(xrom_bank[1] & 0xFF) << 8) |
++                   ((u32)(xrom_bank[2] & 0xFF) << 16) | ((u32)(xrom_bank[3] & 0xFF) << 24));
+   bson_finish_document(dst, wbptr);
+ 
+   bson_start_document(dst, "backup", wbptr);
+@@ -2873,6 +2936,7 @@ static s32 load_gamepak_raw(const char *name)
+       return -1;
+     }
+     raw_size = (u32)fsize;
++    xrom_bank[0] = 4; xrom_bank[1] = 5; xrom_bank[2] = 6; xrom_bank[3] = 7;
+ 
+     // Round size to 32KB pages
+     raw_size = (raw_size + 0x7FFF) & ~0x7FFF;
+@@ -2982,7 +3046,7 @@ static bool rom_has_signature(const u8 *rom, u32 rom_size, const char *sig)
+ 
+   for (i = 0; i + sig_len <= rom_size; i++)
+   {
+-    if (memcmp(&rom[i], sig, sig_len) == 0)
++    if (rom[i] == (u8)sig[0] && memcmp(&rom[i], sig, sig_len) == 0)
+       return true;
+   }
+ 

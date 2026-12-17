@@ -1,0 +1,4 @@
+build/
+test/harness
+test/testrom/*.elf
+test/testrom/*.gba
