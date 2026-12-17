@@ -41,14 +41,16 @@ run() {   # run <이름> <초> <인자...>
   xcrun simctl io "$UDID" screenshot "$OUT/$name.png"
 }
 
+# 첫 실행은 (특히 인텔 러너에서) 느리므로 한 번 띄워 두고 기다린다
+run warmup 25 -addrom "$ROM"
 # 1) 롬 목록 (bookmark 로 롬을 기억하는 흐름 시험)
-run library 5 -addrom "$ROM"
+run library 10 -addrom "$ROM"
 # 2) 세로 화면 게임 (목록의 첫 롬을 bookmark 로 열기)
-run game_portrait 8 -autoplay 0 -showfps
+run game_portrait 20 -addrom "$ROM" -autoplay 0 -showfps
 # 3) 가로 화면
-run game_landscape 8 -autoplay 0 -showfps -landscape
+run game_landscape 20 -addrom "$ROM" -autoplay 0 -showfps -landscape
 # 4) 최고 속도 측정 (처음 1200 프레임을 쉬지 않고 돌림) + 이후 실시간 fps
-run benchmark 30 -autoplay 0 -benchmark -showfps
+run benchmark 45 -addrom "$ROM" -autoplay 0 -benchmark -showfps
 xcrun simctl terminate "$UDID" $BID 2>/dev/null || true
 
 echo "== 기록"

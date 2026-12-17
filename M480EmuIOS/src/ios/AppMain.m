@@ -171,7 +171,13 @@ NSString *AppArgValue(NSString *name)
 
     // 시뮬레이터 시험용: -addrom <경로>
     NSString *add = AppArgValue(@"-addrom");
-    if (add) [[RomStore shared] addURL:[NSURL fileURLWithPath:add] error:nil];
+    if (add) {
+        NSError *e = nil;
+        RomEntry *r = [[RomStore shared] addURL:[NSURL fileURLWithPath:add] error:&e];
+        fprintf(stderr, "[M480] addrom %s -> %s (%lu roms)\n", add.UTF8String,
+                r ? "ok" : e.localizedDescription.UTF8String, (unsigned long)[RomStore shared].entries.count);
+        [[NSUserDefaults standardUserDefaults] synchronize];
+    }
 
     self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
     self.window.rootViewController = [[NavController alloc] initWithRootViewController:[LibraryViewController new]];
