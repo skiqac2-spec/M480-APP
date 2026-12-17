@@ -46,7 +46,7 @@ for f in $SRC_CC; do
   em++ $OPT $DEFS $INC -std=c++11 -fno-rtti -fno-exceptions -Wno-everything -c "$f" -o "$o"
   OBJS="$OBJS $o"
 done
-LINK="-sMODULARIZE=1 -sEXPORT_NAME=createGpsp -sENVIRONMENT=worker -sSINGLE_FILE=1
+LINK="-sMODULARIZE=1 -sEXPORT_NAME=createGpsp -sENVIRONMENT=worker -sSINGLE_FILE=1 -sSINGLE_FILE_BINARY_ENCODE=0
  -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=96MB -sSTACK_SIZE=1MB -sFORCE_FILESYSTEM=1 -lworkerfs.js
  -sEXPORTED_RUNTIME_METHODS=FS,WORKERFS,HEAPU8,HEAP16,HEAPU32,stringToUTF8,UTF8ToString
  -sEXPORTED_FUNCTIONS=_malloc,_free -sINCOMING_MODULE_JS_API=print,printErr,locateFile"
