@@ -123,17 +123,22 @@ static uint32_t g_rgb_lut[65536];
 - (void)loadGame
 {
     NSError *err = nil;
+    double tOpen = CACurrentMediaTime();
     _romURL = [[RomStore shared] openEntry:_entry error:&err];
+    fprintf(stderr, "[M480] open bookmark %.3fs\n", CACurrentMediaTime() - tOpen);
     if (!_romURL) {
         [self failAndClose:err.localizedDescription];
         return;
     }
     NSString *rom = _romURL.path, *bios = [RomStore folder:@"BIOS"], *sav = [self savPath];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        double tl = CACurrentMediaTime();
         pthread_mutex_lock(&g_emu_lock);
         BOOL ok = emu_load(rom.fileSystemRepresentation, bios.fileSystemRepresentation, sav.fileSystemRepresentation);
         NSString *msg = ok ? nil : [NSString stringWithUTF8String:emu_last_error()];
         pthread_mutex_unlock(&g_emu_lock);
+        fprintf(stderr, "[M480] emu_load %s in %.3fs, rom read %.1f MB\n", ok ? "ok" : "FAILED",
+                CACurrentMediaTime() - tl, emu_rom_read_stats(NULL) / 1048576.0);
         dispatch_async(dispatch_get_main_queue(), ^{
             [self->_spinner stopAnimating];
             if (!ok) {

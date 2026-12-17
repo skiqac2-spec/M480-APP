@@ -46,15 +46,15 @@ run warmup 25 -addrom "$ROM"
 # 1) 롬 목록 (bookmark 로 롬을 기억하는 흐름 시험)
 run library 10 -addrom "$ROM"
 # 2) 세로 화면 게임 (목록의 첫 롬을 bookmark 로 열기)
-run game_portrait 20 -addrom "$ROM" -autoplay 0 -showfps
+run game_portrait 45 -addrom "$ROM" -autoplay 0 -showfps
 # 3) 가로 화면
-run game_landscape 20 -addrom "$ROM" -autoplay 0 -showfps -landscape
+run game_landscape 30 -addrom "$ROM" -autoplay 0 -showfps -landscape
 # 4) 최고 속도 측정 (처음 1200 프레임을 쉬지 않고 돌림) + 이후 실시간 fps
 run benchmark 45 -addrom "$ROM" -autoplay 0 -benchmark -showfps
 xcrun simctl terminate "$UDID" $BID 2>/dev/null || true
 
 echo "== 기록"
-grep -h "M480\]" "$OUT"/*.log | tail -40 || true
+for f in "$OUT"/*.log; do echo "-- $f"; grep -h "M480\]" "$f" | grep -v "fps=" ; grep -h "fps=" "$f" | tail -3; done || true
 ls -la "$OUT"
 # 시뮬레이터가 저장한 SRAM (시험 롬이 결과를 SRAM 에 적는다)
 ls -la "$DATA/Documents/Saves" || true
