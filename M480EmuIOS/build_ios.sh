@@ -11,7 +11,8 @@ GPSP=$HERE/build/gpsp
 if [ "$KIND" = device ]; then
   SDK=iphoneos; TARGET=arm64-apple-ios$MINOS; OUT=$HERE/build/device
 else
-  SDK=iphonesimulator; TARGET=arm64-apple-ios$MINOS-simulator; OUT=$HERE/build/sim
+  SIMARCH=$(uname -m)   # 인텔 맥 러너면 x86_64 시뮬레이터
+  SDK=iphonesimulator; TARGET=$SIMARCH-apple-ios$MINOS-simulator; OUT=$HERE/build/sim
 fi
 SYSROOT=$(xcrun --sdk $SDK --show-sdk-path)
 CC="xcrun --sdk $SDK clang -target $TARGET -isysroot $SYSROOT"
@@ -60,6 +61,7 @@ xcrun --sdk $SDK clang++ -target $TARGET -isysroot "$SYSROOT" -o "$APP/M480GBA" 
 # Info.plist + 아이콘
 cp "$HERE/res/Info.plist" "$APP/Info.plist"
 PB=/usr/libexec/PlistBuddy
+[ "$KIND" = device ] || $PB -c "Delete :UIRequiredDeviceCapabilities" "$APP/Info.plist" || true
 if [ "$KIND" = device ]; then PLAT=iphoneos; else PLAT=iphonesimulator; fi
 $PB -c "Add :CFBundleSupportedPlatforms array" "$APP/Info.plist"
 $PB -c "Add :CFBundleSupportedPlatforms:0 string $( [ $KIND = device ] && echo iPhoneOS || echo iPhoneSimulator )" "$APP/Info.plist"
