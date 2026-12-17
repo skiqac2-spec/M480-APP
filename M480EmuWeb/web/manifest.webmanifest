@@ -1,0 +1,15 @@
+{
+  "name": "M480 GBA 웹",
+  "short_name": "M480 GBA",
+  "description": "아이폰·안드로이드 브라우저용 GBA 에뮬레이터 (M480 확장 롬 매퍼 지원)",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#141022",
+  "theme_color": "#141022",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

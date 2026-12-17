@@ -1,0 +1,493 @@
+<title>M480 GBA 웹</title>
+<meta name="claude:search" content="Game Boy Advance emulator that runs in the phone browser. Pick a .gba file from the device and play with on-screen buttons or a Bluetooth gamepad; saves are kept in the browser. Dark handheld-style layout with a pixel-sharp screen, d-pad and A/B/L/R buttons, works in portrait and landscape.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+:root{color-scheme:dark;--bg:#141022;--body:#211a3a;--line:#3a2f63;--ink:#efeaff;--dim:#a99fcc;--key:#2e2552;--keyhi:#4a3c80;--a:#ffce54;--b:#ff7a8a;--acc:#8d63dc;--ok:#78d6be}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--ink);overflow:hidden;overscroll-behavior:none}
+body{font:15px/1.45 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR",system-ui,sans-serif;-webkit-user-select:none;user-select:none;touch-action:none;-webkit-touch-callout:none}
+#app{position:fixed;inset:0;display:flex;flex-direction:column;padding:env(safe-area-inset-top,0) env(safe-area-inset-right,0) env(safe-area-inset-bottom,0) env(safe-area-inset-left,0)}
+#bar{display:flex;align-items:center;gap:8px;padding:6px max(12px,env(safe-area-inset-left,0px));min-height:48px}
+#bar h1{font-size:16px;margin:0;font-weight:700;letter-spacing:0;white-space:nowrap}
+#bar h1 b{color:var(--acc)}
+#stat{flex:1;font-size:12px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:right}
+button,.btn{font:inherit;color:var(--ink);background:var(--key);border:1px solid var(--line);border-radius:10px;min-height:40px;padding:0 14px;cursor:pointer}
+button:focus-visible,.btn:focus-within{outline:2px solid var(--a);outline-offset:2px}
+.btn{display:inline-flex;align-items:center;position:relative;overflow:hidden}
+.btn input{position:absolute;inset:0;opacity:0;font-size:16px;cursor:pointer}
+#stage{position:relative;flex:none;display:flex;align-items:center;justify-content:center;background:#000;aspect-ratio:3/2;width:100%;max-height:62vh}
+#screen{width:100%;height:100%;object-fit:contain;image-rendering:pixelated;image-rendering:crisp-edges;display:block}
+#empty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:16px;text-align:center;background:radial-gradient(circle at 50% 40%,#2b2152,#0b0916 70%)}
+#empty p{margin:0;color:var(--dim);font-size:14px;max-width:30em}
+#empty .btn{background:var(--acc);border-color:var(--acc);font-weight:700;min-height:48px;padding:0 22px}
+#msg{position:absolute;left:50%;top:10px;transform:translateX(-50%);background:rgba(20,16,34,.9);border:1px solid var(--line);padding:6px 12px;border-radius:999px;font-size:13px;pointer-events:none;white-space:nowrap}
+#pad{position:relative;flex:1;min-height:220px}
+.k{position:absolute;display:flex;align-items:center;justify-content:center;color:var(--dim);font-weight:700;background:var(--key);border:1px solid var(--line);box-shadow:0 3px 0 #0e0b1c}
+.k.on{background:var(--keyhi);color:#fff;transform:translateY(2px);box-shadow:0 1px 0 #0e0b1c}
+#dpad{width:156px;height:156px;left:max(18px,4vw);bottom:28%;background:none;border:0;box-shadow:none}
+#dpad i{position:absolute;background:var(--key);border:1px solid var(--line);box-shadow:0 3px 0 #0e0b1c}
+#dpad .h{left:0;right:0;top:52px;height:52px;border-radius:12px}
+#dpad .v{top:0;bottom:0;left:52px;width:52px;border-radius:12px}
+#dpad .c{left:53px;top:53px;width:50px;height:50px;border:0;box-shadow:none}
+#dpad s{position:absolute;width:0;height:0;border:8px solid transparent;z-index:2}
+#dpad .u{left:70px;top:10px;border-bottom-color:var(--dim)}#dpad .d{left:70px;bottom:10px;border-top-color:var(--dim)}
+#dpad .l{top:70px;left:10px;border-right-color:var(--dim)}#dpad .r{top:70px;right:10px;border-left-color:var(--dim)}
+#dpad .u.on{border-bottom-color:#fff}#dpad .d.on{border-top-color:#fff}#dpad .l.on{border-right-color:#fff}#dpad .r.on{border-left-color:#fff}
+.round{width:70px;height:70px;border-radius:50%;font-size:22px}
+#kA{right:max(18px,4vw);bottom:calc(28% + 62px);color:var(--a)}
+#kB{right:calc(max(18px,4vw) + 84px);bottom:calc(28% + 8px);color:var(--b)}
+.sh{height:40px;width:96px;top:14px;border-radius:12px;font-size:16px}
+#kL{left:max(14px,4vw)}#kR{right:max(14px,4vw)}
+.pill{height:32px;width:78px;border-radius:999px;font-size:12px;bottom:max(18px,6%)}
+#kSel{left:calc(50% - 88px)}#kSt{left:calc(50% + 10px)}
+#sheet{position:fixed;inset:0;background:rgba(5,4,12,.6);display:flex;align-items:flex-end;justify-content:center;z-index:10;touch-action:auto}
+#sheet>div{width:min(560px,100%);max-height:88%;overflow:auto;background:var(--body);border:1px solid var(--line);border-radius:18px 18px 0 0;padding:16px max(16px,env(safe-area-inset-left,0px)) calc(16px + env(safe-area-inset-bottom,0px));-webkit-user-select:text;user-select:text}
+#sheet h2{font-size:17px;margin:0 0 4px}#sheet h3{font-size:13px;margin:16px 0 6px;color:var(--dim);font-weight:600}
+.row{display:flex;flex-wrap:wrap;gap:8px}.row>*{flex:1 1 30%}
+#sheet small{display:block;color:var(--dim);font-size:12px;margin-top:6px}
+#info{font-size:12px;color:var(--dim);margin:6px 0 0;white-space:pre-wrap}
+@media (orientation:landscape) and (max-height:600px){
+  #bar{position:absolute;top:env(safe-area-inset-top,0);left:50%;transform:translateX(-50%);z-index:3;min-height:0;padding:4px;background:none}
+  #bar h1,#stat{display:none}
+  #bar button,#bar .btn{min-height:34px;padding:0 10px;font-size:13px;opacity:.75}
+  #app{flex-direction:row}
+  #stage{position:absolute;inset:0;max-height:none;aspect-ratio:auto;background:#000}
+  #pad{position:absolute;inset:0;min-height:0;pointer-events:none}
+  .k{pointer-events:auto;opacity:.55}
+  #dpad{bottom:18%;left:max(14px,env(safe-area-inset-left,0px))}
+  #kA{right:max(14px,env(safe-area-inset-right,0px));bottom:calc(18% + 64px)}
+  #kB{right:calc(max(14px,env(safe-area-inset-right,0px)) + 82px);bottom:calc(18% + 10px)}
+  .sh{top:max(8px,env(safe-area-inset-top,0px));width:84px}
+  #kL{left:max(10px,env(safe-area-inset-left,0px))}#kR{right:max(10px,env(safe-area-inset-right,0px))}
+  .pill{bottom:max(6px,env(safe-area-inset-bottom,0px))}
+}
+@media (min-width:700px) and (orientation:portrait){#stage{max-height:56vh}}
+</style>
+
+<div id="app">
+  <div id="bar">
+    <h1><b>M480</b> GBA</h1>
+    <div id="stat">롬을 고르면 시작합니다</div>
+    <label class="btn" id="openBtn">롬 열기<input type="file" id="romIn"></label>
+    <button id="menuBtn" type="button">메뉴</button>
+  </div>
+  <div id="stage">
+    <canvas id="screen" width="240" height="160"></canvas>
+    <div id="empty">
+      <p><b style="color:var(--ink)">GBA 롬 파일(.gba)을 골라 주세요.</b><br>아이폰은 '파일' 앱, 안드로이드는 내 저장소에서 고릅니다. 롬은 이 기기 밖으로 보내지 않습니다.</p>
+      <label class="btn">롬 파일 고르기<input type="file" id="romIn2"></label>
+      <p>32MB가 넘는 M480 확장 롬도 앞 16MB와 지금 쓰는 4MB 조각만 읽어서 실행합니다.</p>
+    </div>
+    <div id="msg" hidden></div>
+  </div>
+  <div id="pad">
+    <div class="k sh" id="kL" data-k="10">L</div>
+    <div class="k sh" id="kR" data-k="11">R</div>
+    <div class="k" id="dpad" data-k="dpad"><i class="h"></i><i class="v"></i><i class="c"></i><s class="u"></s><s class="d"></s><s class="l"></s><s class="r"></s></div>
+    <div class="k round" id="kB" data-k="0">B</div>
+    <div class="k round" id="kA" data-k="8">A</div>
+    <div class="k pill" id="kSel" data-k="2">SELECT</div>
+    <div class="k pill" id="kSt" data-k="3">START</div>
+  </div>
+</div>
+
+<div id="sheet" hidden>
+  <div>
+    <h2>메뉴</h2>
+    <div id="info">게임이 아직 없습니다.</div>
+    <h3>게임 세이브 (자동 저장됨)</h3>
+    <div class="row">
+      <button id="expSave" type="button">세이브 내보내기</button>
+      <label class="btn">세이브 가져오기<input type="file" id="impSave"></label>
+    </div>
+    <small>세이브는 이 브라우저에 자동으로 저장됩니다. 내보내기는 .sav 파일(앱 안에서는 .zip으로 묶음)로 받습니다. 가져오면 게임이 처음부터 다시 켜집니다.</small>
+    <h3>상태 저장</h3>
+    <div class="row" id="stateRow"></div>
+    <h3>기타</h3>
+    <div class="row">
+      <button id="pauseBtn" type="button">일시정지</button>
+      <button id="resetBtn" type="button">리셋</button>
+      <button id="soundBtn" type="button">소리 끄기</button>
+    </div>
+    <small>블루투스 게임패드: 연결 후 아무 버튼이나 누르면 인식합니다. 키보드: 방향키, X=A, Z=B, A=L, S=R, Enter=START, Shift=SELECT.</small>
+    <div class="row" style="margin-top:14px"><button id="closeBtn" type="button">닫기</button></div>
+  </div>
+</div>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+
+/* ---------- PWA bits (manifest / icons injected into head) ---------- */
+try {
+  const add = (tag, attrs) => { const e = document.createElement(tag); for (const k in attrs) e.setAttribute(k, attrs[k]); document.head.appendChild(e); };
+  add('link', { rel: 'manifest', href: 'manifest.webmanifest' });
+  add('link', { rel: 'apple-touch-icon', href: 'apple-touch-icon.png' });
+  add('meta', { name: 'apple-mobile-web-app-capable', content: 'yes' });
+  add('meta', { name: 'mobile-web-app-capable', content: 'yes' });
+  add('meta', { name: 'apple-mobile-web-app-status-bar-style', content: 'black-translucent' });
+  add('meta', { name: 'apple-mobile-web-app-title', content: 'M480 GBA' });
+  add('meta', { name: 'theme-color', content: '#141022' });
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+} catch (e) {}
+
+/* ---------- IndexedDB ---------- */
+const idb = (() => {
+  let p = null;
+  function open() {
+    if (!p) p = new Promise((res, rej) => {
+      try {
+        const r = indexedDB.open('m480gba-web', 1);
+        r.onupgradeneeded = () => { r.result.createObjectStore('saves'); r.result.createObjectStore('states'); };
+        r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+      } catch (e) { rej(e); }
+    });
+    return p;
+  }
+  const tx = (store, mode, fn) => open().then(db => new Promise((res, rej) => {
+    const t = db.transaction(store, mode), s = t.objectStore(store), q = fn(s);
+    t.oncomplete = () => res(q && q.result); t.onerror = () => rej(t.error);
+  }));
+  return { get: (st, k) => tx(st, 'readonly', s => s.get(k)).catch(() => null),
+           put: (st, k, v) => tx(st, 'readwrite', s => s.put(v, k)).catch(() => null) };
+})();
+
+/* ---------- state ---------- */
+let worker = null, romKey = '', romName = '', running = false, paused = false, busy = false;
+let fps = 59.7275, acc = 0, last = 0, audioFill = null, coreRate = 32768;
+let touchMask = 0, keyMask = 0, padMask = 0, latch = 0, lastSave = null, backupType = 3;
+let xrom = null, perf = { ms: 0, n: 0, t: 0, frames: 0, shown: 0 };
+const cv = $('screen'), ctx = cv.getContext('2d', { alpha: false });
+const img = ctx.createImageData(240, 160);
+
+function toast(t, ms) {
+  const m = $('msg'); m.textContent = t; m.hidden = false;
+  clearTimeout(toast.h); toast.h = setTimeout(() => m.hidden = true, ms || 2200);
+}
+
+/* ---------- audio ---------- */
+let ac = null, node = null, soundOn = true, sp = null;
+async function initAudio() {
+  if (ac) { if (ac.state !== 'running') ac.resume().catch(() => {}); return; }
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  ac = new AC({ latencyHint: 'interactive' });
+  /* iOS: play one silent buffer inside the gesture */
+  try { const b = ac.createBuffer(1, 1, 22050), s = ac.createBufferSource(); s.buffer = b; s.connect(ac.destination); s.start(0); } catch (e) {}
+  ac.resume().catch(() => {});
+  try {
+    await ac.audioWorklet.addModule('audio-worklet.js');
+    node = new AudioWorkletNode(ac, 'gba-audio', { outputChannelCount: [2] });
+    node.port.onmessage = e => { audioFill = e.data.fill; };
+    node.connect(ac.destination);
+    node.port.postMessage({ rate: coreRate });
+  } catch (e) {
+    /* fallback: ScriptProcessor with the same ring buffer idea */
+    const q = []; let qpos = 0, pos = 0, fill = 0;
+    sp = ac.createScriptProcessor(2048, 0, 2);
+    sp.push = pcm => { const a = new Int16Array(pcm); q.push(a); fill += a.length >> 1; while (fill > coreRate * 0.3) { fill -= q[0].length >> 1; q.shift(); qpos = 0; } };
+    sp.onaudioprocess = ev => {
+      const L = ev.outputBuffer.getChannelData(0), R = ev.outputBuffer.getChannelData(1);
+      const step = coreRate / ac.sampleRate * (1 + Math.max(-0.01, Math.min(0.01, (fill - coreRate * 0.08) / (coreRate * 0.08) * 0.01)));
+      for (let i = 0; i < L.length; i++) {
+        if (!q.length) { L[i] = R[i] = 0; continue; }
+        const a = q[0]; L[i] = a[qpos * 2] / 32768; R[i] = a[qpos * 2 + 1] / 32768;
+        pos += step; while (pos >= 1 && q.length) { pos -= 1; qpos++; fill--; if (qpos * 2 >= q[0].length) { q.shift(); qpos = 0; } }
+      }
+      audioFill = fill / coreRate;
+    };
+    sp.connect(ac.destination);
+  }
+}
+function pushAudio(pcm) {
+  if (!soundOn || !ac || ac.state !== 'running') return;
+  if (node) node.port.postMessage({ pcm }, [pcm]); else if (sp) sp.push(pcm);
+}
+const unlock = () => { initAudio(); };
+['touchend', 'pointerdown', 'keydown', 'click'].forEach(ev => window.addEventListener(ev, unlock, { capture: true, passive: true }));
+
+/* ---------- loading a ROM ---------- */
+async function startRom(file) {
+  if (!file) return;
+  if (file.size < 192) { toast('GBA 롬 파일이 아닌 것 같습니다'); return; }
+  if (worker) { await flushSave(); worker.terminate(); worker = null; }
+  running = false; busy = false; paused = false; xrom = null;
+  romName = file.name.replace(/\.[^.]+$/, '') || 'game';
+  romKey = file.name + ':' + file.size;
+  $('stat').textContent = '불러오는 중…';
+  const save = await idb.get('saves', romKey);
+  lastSave = save ? new Uint8Array(save) : null;
+  worker = new Worker('core-worker.js');
+  worker.onmessage = onWorker;
+  worker.onerror = e => { $('stat').textContent = '오류: ' + (e.message || '작업자 실패'); };
+  worker.postMessage({ type: 'load', file, save: save || null });
+}
+function pickHandler(e) { const f = e.target.files && e.target.files[0]; e.target.value = ''; initAudio(); startRom(f); }
+$('romIn').addEventListener('change', pickHandler);
+$('romIn2').addEventListener('change', pickHandler);
+
+function onWorker(e) {
+  const m = e.data;
+  switch (m.type) {
+    case 'loaded':
+      fps = m.fps || fps; coreRate = m.sampleRate || coreRate; xrom = m.xrom;
+      if (node) node.port.postMessage({ rate: coreRate, clear: true });
+      $('empty').hidden = true; running = true; acc = 0; last = performance.now();
+      perf = { ms: 0, n: 0, t: performance.now(), frames: 0, shown: 0 };
+      toast((xrom && xrom.resident ? '확장 롬 ' : '') + (m.size / 1048576).toFixed(1) + 'MB 시작' + (m.kind === 'js' ? ' (호환 모드)' : ''));
+      updateInfo(m);
+      break;
+    case 'frame': {
+      busy = false;
+      img.data.set(new Uint8Array(m.video)); ctx.putImageData(img, 0, 0);
+      if (m.pcm.byteLength) pushAudio(m.pcm);
+      perf.ms += m.ms; perf.n += m.frames; perf.frames += m.frames; perf.shown++;
+      if (m.xrom) xrom = m.xrom;
+      if (m.save) { lastSave = new Uint8Array(m.save); backupType = m.backupType; idb.put('saves', romKey, m.save); }
+      const now = performance.now();
+      if (now - perf.t > 1000) {
+        const f = perf.frames * 1000 / (now - perf.t);
+        $('stat').textContent = f.toFixed(0) + 'fps · ' + (perf.ms / perf.n).toFixed(1) + 'ms' +
+          (xrom && xrom.resident ? ' · 창 ' + xrom.banks.join('/') : '');
+        perf.t = now; perf.frames = 0; perf.ms = 0; perf.n = 0;
+      }
+      break;
+    }
+    case 'save':
+      lastSave = new Uint8Array(m.save); backupType = m.backupType;
+      idb.put('saves', romKey, m.save);
+      if (m.reply && pending[m.reply]) { pending[m.reply](m); delete pending[m.reply]; }
+      break;
+    case 'state':
+      if (!m.ok) { toast('상태 저장 실패'); break; }
+      idb.put('states', romKey + '#' + m.slot, { data: m.data, time: Date.now() }).then(renderStates);
+      toast('상태 ' + m.slot + ' 저장됨');
+      break;
+    case 'stateLoaded':
+      toast(m.ok ? '상태 ' + m.slot + ' 불러옴' : '상태를 불러오지 못했습니다'); if (m.xrom) xrom = m.xrom;
+      if (node) node.port.postMessage({ clear: true });
+      break;
+    case 'info': if (m.text === 'saveImported') toast('세이브를 넣고 다시 켰습니다'); break;
+    case 'error': $('stat').textContent = '이 파일을 실행하지 못했습니다'; console.error(m.text); running = false; break;
+    case 'log': if (/fail|error/i.test(m.text)) console.warn(m.text); break;
+  }
+}
+const pending = {}; let replyId = 0;
+function flushSave() {
+  return new Promise(res => {
+    if (!worker || !running) return res();
+    const id = ++replyId; pending[id] = res; worker.postMessage({ type: 'getSave', reply: id });
+    setTimeout(() => { if (pending[id]) { delete pending[id]; res(); } }, 800);
+  });
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) flushSave(); });
+window.addEventListener('pagehide', () => flushSave());
+
+/* ---------- main loop ---------- */
+function loop(t) {
+  requestAnimationFrame(loop);
+  pollPads();
+  if (!running || paused || !worker) { last = t; return; }
+  let dt = t - last; last = t;
+  if (dt > 100) dt = 100;
+  acc += dt * fps / 1000;
+  if (busy) return;
+  let n = Math.floor(acc);
+  if (audioFill !== null && ac && ac.state === 'running' && soundOn) {
+    if (audioFill < 0.035 && n < 1) n = 1;                /* audio starving: run one now */
+    if (audioFill > 0.16 && n > 0) { n--; acc = Math.min(acc, 1); }  /* too far ahead */
+  }
+  if (n < 1) return;
+  if (n > 3) n = 3;
+  acc -= n; if (acc > 3 || acc < -1) acc = 0;
+  busy = true;
+  worker.postMessage({ type: 'frame', n, keys: touchMask | keyMask | padMask | latch });
+  latch = 0;
+}
+requestAnimationFrame(loop);
+
+/* ---------- touch buttons ---------- */
+const keyEls = [...document.querySelectorAll('[data-k]')];
+const dpadEl = $('dpad'), dparts = { u: dpadEl.querySelector('.u'), d: dpadEl.querySelector('.d'), l: dpadEl.querySelector('.l'), r: dpadEl.querySelector('.r') };
+const active = new Map();   /* touch/pointer id -> {x,y} */
+function maskAt(x, y) {
+  let m = 0;
+  for (const el of keyEls) {
+    const r = el.getBoundingClientRect();
+    if (el === dpadEl) {
+      const pad = 18, cx = r.left + r.width / 2, cy = r.top + r.height / 2, dx = x - cx, dy = y - cy;
+      if (x < r.left - pad || x > r.right + pad || y < r.top - pad || y > r.bottom + pad) continue;
+      if (Math.hypot(dx, dy) < 12) continue;
+      const ang = Math.atan2(dy, dx) * 180 / Math.PI;      /* 8 directions, 45deg each */
+      if (ang > -67.5 && ang < 67.5) m |= 1 << 7;
+      if (ang > 112.5 || ang < -112.5) m |= 1 << 6;
+      if (ang > 22.5 && ang < 157.5) m |= 1 << 5;
+      if (ang < -22.5 && ang > -157.5) m |= 1 << 4;
+    } else {
+      const pad = 8;
+      if (x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad) m |= 1 << (+el.dataset.k);
+    }
+  }
+  return m;
+}
+let lastTouchMask = 0;
+function updateTouch() {
+  let m = 0;
+  for (const p of active.values()) m |= maskAt(p.x, p.y);
+  latch |= m & ~touchMask;   /* a quick tap still reaches at least one frame */
+  touchMask = m;
+  if (m !== lastTouchMask) {
+    for (const el of keyEls) if (el !== dpadEl) el.classList.toggle('on', !!(m & (1 << +el.dataset.k)));
+    dparts.u.classList.toggle('on', !!(m & 16)); dparts.d.classList.toggle('on', !!(m & 32));
+    dparts.l.classList.toggle('on', !!(m & 64)); dparts.r.classList.toggle('on', !!(m & 128));
+    if (m & ~lastTouchMask && navigator.vibrate) try { navigator.vibrate(8); } catch (e) {}
+    lastTouchMask = m;
+  }
+}
+const inSheet = e => !$('sheet').hidden || (e.target.closest && e.target.closest('#bar,#empty'));
+function onTouch(e) {
+  if (inSheet(e)) return;
+  e.preventDefault();
+  for (const t of e.changedTouches) {
+    if (e.type === 'touchend' || e.type === 'touchcancel') active.delete('t' + t.identifier);
+    else active.set('t' + t.identifier, { x: t.clientX, y: t.clientY });
+  }
+  updateTouch();
+}
+['touchstart', 'touchmove', 'touchend', 'touchcancel'].forEach(ev => document.addEventListener(ev, onTouch, { passive: false }));
+/* mouse (desktop testing) */
+document.addEventListener('pointerdown', e => { if (e.pointerType !== 'mouse' || inSheet(e)) return; active.set('m', { x: e.clientX, y: e.clientY }); updateTouch(); });
+document.addEventListener('pointermove', e => { if (e.pointerType !== 'mouse' || !active.has('m')) return; active.set('m', { x: e.clientX, y: e.clientY }); updateTouch(); });
+document.addEventListener('pointerup', e => { if (e.pointerType !== 'mouse') return; active.delete('m'); updateTouch(); });
+document.addEventListener('gesturestart', e => e.preventDefault());
+document.addEventListener('contextmenu', e => { if (!inSheet(e)) e.preventDefault(); });
+
+/* ---------- keyboard ---------- */
+const KB = { ArrowUp: 4, ArrowDown: 5, ArrowLeft: 6, ArrowRight: 7, KeyX: 8, KeyZ: 0, KeyA: 10, KeyS: 11, Enter: 3, ShiftLeft: 2, ShiftRight: 2, Backspace: 2 };
+window.addEventListener('keydown', e => { if (KB[e.code] !== undefined && $('sheet').hidden) { keyMask |= 1 << KB[e.code]; latch |= 1 << KB[e.code]; e.preventDefault(); } });
+window.addEventListener('keyup', e => { if (KB[e.code] !== undefined) { keyMask &= ~(1 << KB[e.code]); } });
+window.addEventListener('blur', () => { keyMask = 0; active.clear(); updateTouch(); });
+
+/* ---------- gamepads (standard mapping) ---------- */
+let padSeen = false;
+function pollPads() {
+  let m = 0;
+  const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+  for (const g of pads) {
+    if (!g || !g.connected) continue;
+    const b = i => g.buttons[i] && (g.buttons[i].pressed || g.buttons[i].value > 0.5);
+    if (b(1)) m |= 1 << 8;              /* right face button -> A */
+    if (b(0)) m |= 1 << 0;              /* bottom face button -> B */
+    if (b(3)) m |= 1 << 8;              /* top -> A (Nintendo-style pads) */
+    if (b(2)) m |= 1 << 0;              /* left -> B */
+    if (b(4) || b(6)) m |= 1 << 10;
+    if (b(5) || b(7)) m |= 1 << 11;
+    if (b(8)) m |= 1 << 2;
+    if (b(9)) m |= 1 << 3;
+    if (b(12)) m |= 1 << 4; if (b(13)) m |= 1 << 5; if (b(14)) m |= 1 << 6; if (b(15)) m |= 1 << 7;
+    const ax = g.axes[0] || 0, ay = g.axes[1] || 0;
+    if (ax < -0.5) m |= 1 << 6; if (ax > 0.5) m |= 1 << 7; if (ay < -0.5) m |= 1 << 4; if (ay > 0.5) m |= 1 << 5;
+    if (!padSeen && m) { padSeen = true; toast('게임패드 연결됨: ' + (g.id || '').slice(0, 30)); }
+  }
+  padMask = m;
+}
+window.addEventListener('gamepadconnected', e => toast('게임패드 연결됨'));
+
+/* ---------- menu ---------- */
+function openSheet() { $('sheet').hidden = false; active.clear(); updateTouch(); renderStates(); updateInfo(); }
+function closeSheet() { $('sheet').hidden = true; }
+$('menuBtn').onclick = openSheet;
+$('closeBtn').onclick = closeSheet;
+$('sheet').addEventListener('click', e => { if (e.target === $('sheet')) closeSheet(); });
+$('pauseBtn').onclick = () => { paused = !paused; $('pauseBtn').textContent = paused ? '계속하기' : '일시정지'; if (!paused) closeSheet(); };
+$('resetBtn').onclick = () => { if (worker && running) { worker.postMessage({ type: 'reset' }); toast('리셋'); closeSheet(); } };
+$('soundBtn').onclick = () => { soundOn = !soundOn; $('soundBtn').textContent = soundOn ? '소리 끄기' : '소리 켜기'; if (node) node.port.postMessage({ clear: true }); };
+function updateInfo(m) {
+  if (!romKey) return;
+  let t = '게임: ' + romName;
+  if (xrom && xrom.resident) t += '\nM480 확장 롬 · 창 뱅크 ' + xrom.banks.join(', ') + ' · 4MB 조각 읽기 ' + xrom.loads + '회';
+  $('info').textContent = t;
+}
+async function renderStates() {
+  const row = $('stateRow'); row.textContent = '';
+  for (let s = 1; s <= 3; s++) {
+    const st = romKey ? await idb.get('states', romKey + '#' + s) : null;
+    const sv = document.createElement('button'); sv.type = 'button'; sv.textContent = s + '번에 저장';
+    sv.onclick = () => { if (worker && running) worker.postMessage({ type: 'stateSave', slot: s }); };
+    const ld = document.createElement('button'); ld.type = 'button';
+    ld.textContent = st ? s + '번 불러오기 (' + new Date(st.time).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }) + ')' : s + '번 비어 있음';
+    ld.disabled = !st;
+    ld.onclick = () => { if (worker && running && st) { worker.postMessage({ type: 'stateLoad', slot: s, data: st.data }); closeSheet(); } };
+    row.append(sv, ld);
+  }
+}
+
+/* ---------- save export / import ---------- */
+function crc32(u8) {
+  let c, crc = -1; const t = crc32.t || (crc32.t = Array.from({ length: 256 }, (_, n) => { c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; }));
+  for (let i = 0; i < u8.length; i++) crc = t[(crc ^ u8[i]) & 255] ^ (crc >>> 8);
+  return (crc ^ -1) >>> 0;
+}
+function zipOne(name, data) {         /* one stored (uncompressed) entry */
+  const enc = new TextEncoder().encode(name), crc = crc32(data), n = data.length;
+  const lh = new DataView(new ArrayBuffer(30)), ch = new DataView(new ArrayBuffer(46)), end = new DataView(new ArrayBuffer(22));
+  lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x800, true); lh.setUint32(14, crc, true); lh.setUint32(18, n, true); lh.setUint32(22, n, true); lh.setUint16(26, enc.length, true);
+  ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x800, true); ch.setUint32(16, crc, true); ch.setUint32(20, n, true); ch.setUint32(24, n, true); ch.setUint16(28, enc.length, true);
+  const cdOff = 30 + enc.length + n;
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, 1, true); end.setUint16(10, 1, true); end.setUint32(12, 46 + enc.length, true); end.setUint32(16, cdOff, true);
+  return new Blob([lh, enc, data, ch, enc, end]);
+}
+async function unzipFirst(buf) {
+  const dv = new DataView(buf);
+  if (dv.getUint32(0, true) !== 0x04034b50) return null;
+  const method = dv.getUint16(8, true), csize = dv.getUint32(18, true), nl = dv.getUint16(26, true), xl = dv.getUint16(28, true);
+  const data = new Uint8Array(buf, 30 + nl + xl, csize);
+  if (method === 0) return data;
+  if (method === 8 && window.DecompressionStream) {
+    const s = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    return new Uint8Array(await new Response(s).arrayBuffer());
+  }
+  return null;
+}
+function saveSizeFor(d) {
+  if (backupType === 2) return 8192;
+  if (backupType === 1) { for (let i = 65536; i < 131072; i++) if (d[i] !== 0xFF) return 131072; return 65536; }
+  return 65536;   /* SRAM: 64KB at 0x0E000000 */
+}
+$('expSave').onclick = async () => {
+  if (!romKey) { toast('먼저 게임을 켜 주세요'); return; }
+  await flushSave();
+  const d = lastSave || await idb.get('saves', romKey).then(b => b && new Uint8Array(b));
+  if (!d) { toast('아직 세이브가 없습니다'); return; }
+  const sav = d.slice(0, saveSizeFor(d)), fname = romName + '.sav';
+  let dl = null;
+  try { dl = window.claude && window.claude.use ? await window.claude.use('downloads') : null; } catch (e) {}
+  if (dl) {
+    try { await dl.save({ filename: romName + '_sav.zip', data: zipOne(fname, sav) }); toast('세이브를 내보냈습니다 (zip 안에 .sav)'); }
+    catch (e) { toast(e && e.code === 'declined' ? '내보내기를 취소했습니다' : '이 화면에서는 내보낼 수 없습니다'); }
+    return;
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([sav])); a.download = fname;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+  toast('세이브를 내보냈습니다');
+};
+$('impSave').addEventListener('change', async e => {
+  const f = e.target.files && e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  if (!romKey || !worker) { toast('먼저 게임을 켜 주세요'); return; }
+  let buf = await f.arrayBuffer(), d = new Uint8Array(buf);
+  if (/\.zip$/i.test(f.name) || (d[0] === 0x50 && d[1] === 0x4b)) { d = await unzipFirst(buf); if (!d) { toast('zip 안의 세이브를 읽지 못했습니다'); return; } }
+  if (d.length > 131072 || d.length < 512) { toast('세이브 파일 크기가 맞지 않습니다'); return; }
+  const full = new Uint8Array(131072).fill(0xFF); full.set(d);
+  idb.put('saves', romKey, full.buffer.slice(0));
+  lastSave = full;
+  worker.postMessage({ type: 'setSave', data: full.buffer }, [full.buffer]);
+  closeSheet();
+});
+
+/* ---------- hosted-in-claude.ai: hide the platform row for a game ---------- */
+try { window.claude && window.claude.use && window.claude.use('ui'); } catch (e) {}
+}
+</script>
